@@ -32,8 +32,8 @@ Design, rules and open decisions: [GUEST_ACCESS.md](GUEST_ACCESS.md). Build the 
 **A — Remove the email dependency** — done (migration `20261030120000`, applied to Supabase on 2026-10-30); see the Done section below. Still to do: regenerate `db/schema.sql`.
 
 **B — Room names and profile edits** — done; see the Done section below. Follow-ups:
-- [ ] Avatar upload: store images on S3 / Cloudflare R2 (e.g. a presigned-URL endpoint), then add the bucket host to `AVATAR_ALLOWED_HOSTS`. Today `PATCH /users/me` only accepts a link
-- [ ] Clients: ask for a room name on create, show a fallback for `name: null`, add rename (Admin) and a profile edit screen
+- [ ] Set up the R2 bucket (custom domain, `tmp/` lifecycle rule, CORS, scoped token) and the five env vars in Vercel — checklist in SETUP.md
+- [ ] Clients: ask for a room name on create, show a fallback for `name: null`, add rename (Admin) and a profile edit screen with the upload-url → PUT → confirm flow (resize to ~512 px first, ideally WebP)
 
 **C — Guest sign-up**
 - [ ] `POST /auth/guest` → `type = 'guest'`, normal token pair, no `welcome` event; `type` on `get_current_user` and its cache
@@ -135,7 +135,7 @@ Designed but deliberately not built: the `WRITE_PRECOMPUTED_SPLITS` feature flag
 ### Guest access — Phase B
 - [x] Optional `name` on `POST /rooms` (1–50 chars, trimmed), `name` in every room response, `PATCH /rooms/{room_id}` (Admin)
 - [x] `room_name` on invite create / validate responses
-- [x] New `users` domain: `GET` / `PATCH /users/me` (`name`, `avatar` URL on `AVATAR_ALLOWED_HOSTS`); edits invalidate `auth:user:{id}`
+- [x] New `users` domain: `GET` / `PATCH /users/me` (`name`); avatar upload to R2 via `upload-url` → client PUT → `confirm`, and `DELETE /users/me/avatar`; edits invalidate `auth:user:{id}`
 - [x] Login fills `name` / `profile` only when empty and invalidates `auth:user:{id}`
 
 ### Invites

@@ -76,11 +76,11 @@ No migration (`Rooms.name` came with Phase A). All changes are additive for curr
 - `GET /invites/{token}` and `POST /rooms/{room_id}/invites` return `room_name`, so the invite screen can name the room.
 
 **Profile**
-- New `users` domain: `GET /users/me` returns `id`, `email`, `name`, `profile`, `type`; `PATCH /users/me` `{ "name"?, "avatar"? }`, for any signed-in user.
-  - `name`: 1–50 characters after trimming; can't be null (422).
-  - `avatar`: a link only, stored in `Users.profile`. It must be an `https` URL on a host in `AVATAR_ALLOWED_HOSTS` (default: the Google and Facebook photo hosts), else 400. `null` removes it. Image upload (S3 / R2) is a later step.
-  - A field left out is unchanged; an empty body is 400.
-  - Invalidates `auth:user:{id}`.
+- New `users` domain, for any signed-in user:
+  - `GET /users/me` returns `id`, `email`, `name`, `profile`, `type`.
+  - `PATCH /users/me` `{ "name" }`: 1–50 characters after trimming, else 422. Any other field is 422.
+  - Avatar upload to Cloudflare R2 (`app/utils/r2_storage.py`): `POST /users/me/avatar/upload-url` → the client PUTs straight to R2 → `POST /users/me/avatar/confirm` `{ upload_key }`; `DELETE /users/me/avatar`. The backend never receives image bytes, and a client can only confirm its own verified upload, never set an arbitrary URL. Rules in DOMAIN.md → Profile.
+  - Every change invalidates `auth:user:{id}`.
 - Login fills `name` and `profile` from the provider only when they are empty, so edits are never overwritten (a removed avatar comes back from the provider on the next login). Login also invalidates `auth:user:{id}`.
 - `type` is read from the database by `/users/me`; `get_current_user` still doesn't carry it (Phase C).
 
@@ -195,7 +195,7 @@ At most one active link per room (partial unique index on `room_id WHERE revoked
 | 1 | ~~Real `NULL` emails, or made-up ones?~~ | Decided: real `NULL`s (Phase A, done) |
 | 2 | How do we handle a guest losing their session (uninstall, cleared data, 90 days idle)? | v1: accept it, and have clients push linking. Consider a longer `REFRESH_TOKEN_EXPIRY_DAYS` for guests. A recovery code can come later |
 | 3 | Do old app versions break on `null` emails? | Check before Phase D; gate Phase D on a minimum client version if they do |
-| 4 | ~~Avatar values: free URL, preset keys, or uploads?~~ | Decided: a URL only, on an allowed host (`AVATAR_ALLOWED_HOSTS`). Images will be stored on S3 / R2; the upload flow comes later (Phase B, done) |
+| 4 | ~~Avatar values: free URL, preset keys, or uploads?~~ | Decided: uploads to Cloudflare R2 through presigned URLs; `profile` stores the public URL (Phase B, done) |
 | 5 | Who can see and share the room link: any member or Admins only? | Any member can read and share it; only Admins create, rotate or disable it |
 | 6 | Should a room whose only Admin is a guest get special handling (that Admin's session could be lost)? | Not in v1. Revisit together with decision 2 |
 | 7 | Read-only public view of a room without joining? | Out of scope. The link is for joining |

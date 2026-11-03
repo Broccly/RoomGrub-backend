@@ -137,8 +137,8 @@ POST /api/v1/auth/login
 
 The user row is upserted on email (`ON CONFLICT (email) DO UPDATE`). A new user
 gets the provider's `name` and photo (`profile`). For an existing user they only
-fill values that are empty, so a name or avatar the user edited with
-`PATCH /users/me` is never overwritten. Login then invalidates `auth:user:{id}`,
+fill values that are empty, so a name or avatar the user set themselves
+(`PATCH /users/me`, `/users/me/avatar`) is never overwritten. Login then invalidates `auth:user:{id}`,
 since the upsert may have changed the row. `uid` is a UUID generated when the row
 is first inserted and is never rewritten.
 
@@ -290,7 +290,7 @@ Both lookups are cached in Redis with a 7-day TTL (`CACHE_TTL_SECONDS`):
 
 | Key | Value | Invalidated on |
 |-----|-------|----------------|
-| `auth:user:{user_id}` | `{id, email, name, profile}` | Login, profile edit (`PATCH /users/me`) |
+| `auth:user:{user_id}` | `{id, email, name, profile}` | Login, profile edit (`PATCH /users/me`, avatar confirm / delete) |
 | `access:{user_id}:{room_id}` | `{id, role}` | Invite accept, role change, member remove, room exit, room delete |
 
 Redis is fail-open: any error falls through to Postgres, and a circuit breaker

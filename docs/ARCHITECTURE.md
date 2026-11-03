@@ -89,7 +89,8 @@ RoomGrub-backend/
 │   │
 │   └── utils/
 │       ├── auth_providers.py     # Google / Facebook token verification
-│       └── jwt_utils.py          # create_jwt (access token), refresh-token generation and hashing
+│       ├── jwt_utils.py          # create_jwt (access token), refresh-token generation and hashing
+│       └── r2_storage.py         # Cloudflare R2: presigned avatar uploads, head / copy / delete
 │
 ├── db/
 │   ├── config.py                 # Per-variable env getter functions + validate_env()
@@ -179,7 +180,10 @@ All routes are prefixed with `/api/v1`. No trailing slashes. "Member" / "Admin" 
 | Method | Path                 | Access | Description |
 |--------|----------------------|--------|-------------|
 | GET    | `/api/v1/users/me`   | User   | Own profile: `id`, `email`, `name`, `profile`, `type` |
-| PATCH  | `/api/v1/users/me`   | User   | Edit own `name` (1–50 chars after trimming, not null; else 422) and/or `avatar` (an `https` URL on a host in `AVATAR_ALLOWED_HOSTS`, stored in `Users.profile`; `null` removes it; else 400). Empty body → 400 |
+| PATCH  | `/api/v1/users/me`   | User   | Edit own `name` (1–50 chars after trimming; else 422). Any other field, such as `avatar`, → 422 |
+| POST   | `/api/v1/users/me/avatar/upload-url` | User | `{mime_type, size}` (JPEG / PNG / WebP, ≤ 2 MB; else 422 / 400) → `{upload_url, upload_key, headers, expires_in}`: a presigned R2 PUT, valid 5 min, type and size signed. `503` when R2 isn't configured |
+| POST   | `/api/v1/users/me/avatar/confirm` | User | `{upload_key}` → verifies the upload (own key, exists, type and size match; else 400), moves it out of `tmp/`, sets `profile`, deletes the old avatar object after the response. Returns the user |
+| DELETE | `/api/v1/users/me/avatar` | User | Clears `profile`; deletes the object if it was ours. Returns the user |
 
 ### Push
 | Method | Path                               | Access | Description                               |

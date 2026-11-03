@@ -65,10 +65,22 @@ def get_google_client_id():
 
 def get_firebase_credentials_json() -> str | None:
   return os.environ.get("FIREBASE_CREDENTIALS_JSON")
-# Hosts an avatar URL may point at. Defaults to the Google and Facebook photo hosts so
-# provider photos stay valid; add the S3 / R2 bucket host once uploads exist.
-_DEFAULT_AVATAR_ALLOWED_HOSTS = "lh3.googleusercontent.com,platform-lookaside.fbsbx.com"
 
-def get_avatar_allowed_hosts() -> set[str]:
-  raw = os.environ.get("AVATAR_ALLOWED_HOSTS", _DEFAULT_AVATAR_ALLOWED_HOSTS)
-  return {host.strip().lower() for host in raw.split(",") if host.strip()}
+# Cloudflare R2 (S3-compatible) for avatar uploads. All optional: when any is missing,
+# the avatar upload routes return 503 and everything else works.
+def get_r2_account_id() -> str | None:
+  return os.environ.get("R2_ACCOUNT_ID") or None
+
+def get_r2_access_key_id() -> str | None:
+  return os.environ.get("R2_ACCESS_KEY_ID") or None
+
+def get_r2_secret_access_key() -> str | None:
+  return os.environ.get("R2_SECRET_ACCESS_KEY") or None
+
+def get_r2_bucket() -> str | None:
+  return os.environ.get("R2_BUCKET") or None
+
+def get_avatar_public_base_url() -> str | None:
+  # Public origin the bucket is served from, e.g. https://avatars.roomgrub.app
+  url = os.environ.get("AVATAR_PUBLIC_BASE_URL") or None
+  return url.rstrip("/") if url else None

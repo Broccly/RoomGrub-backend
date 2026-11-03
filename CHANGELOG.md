@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Room responses (`GET` / `POST /rooms`, `GET /rooms/{room_id}`, dashboard) include `admin_user_id` and `admin_name`. The three admin fields now always describe the room's longest-standing Admin; before, `admin` was an arbitrary Admin
 - Room names (guest access Phase B): `POST /rooms` takes an optional `{name}` (1–50 characters after trimming, else `422`; no body still works), every room response includes `name` (`null` for older rooms), and `PATCH /rooms/{room_id}` lets an Admin rename the room
 - Invite responses (`POST /rooms/{room_id}/invites`, `GET /invites/{token}`) include `room_name`
-- `GET /users/me` (own `id`, `email`, `name`, `profile`, `type`) and `PATCH /users/me` to edit your own `name` and avatar. The avatar is a link stored in `profile`: an `https` URL on a host in the new optional `AVATAR_ALLOWED_HOSTS` setting (default: the Google and Facebook photo hosts); `null` removes it
+- `GET /users/me` (own `id`, `email`, `name`, `profile`, `type`) and `PATCH /users/me` to edit your own `name`
+- Avatar upload to Cloudflare R2: `POST /users/me/avatar/upload-url` returns a presigned PUT (JPEG / PNG / WebP, ≤ 2 MB, type and size signed), the client uploads straight to R2, and `POST /users/me/avatar/confirm` verifies the upload and sets `profile` to its public URL. `DELETE /users/me/avatar` removes it. Old avatar objects are deleted. New optional settings `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `AVATAR_PUBLIC_BASE_URL` (the routes return `503` without them); new dependency `boto3`
 
 ### Changed
 

@@ -1,21 +1,14 @@
-from typing import Annotated
-from pydantic import BaseModel, StringConstraints, field_validator
+from typing import Annotated, Literal
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 UserName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
 
 
 class UpdateMeRequest(BaseModel):
-    # Leave a field out to keep it. `avatar: null` removes the avatar; `name` can't be null.
-    name: UserName | None = None
-    # URL of an image on an allowed host (AVATAR_ALLOWED_HOSTS). Stored in Users.profile.
-    avatar: str | None = None
+    # The avatar changes only through the /users/me/avatar routes.
+    model_config = ConfigDict(extra="forbid")
 
-    @field_validator("name")
-    @classmethod
-    def name_not_null(cls, value: str | None) -> str:
-        if value is None:
-            raise ValueError("name cannot be null")
-        return value
+    name: UserName
 
 
 class MeResponse(BaseModel):
@@ -26,3 +19,21 @@ class MeResponse(BaseModel):
     profile: str | None
     # registered | guest | placeholder
     type: str
+
+
+class AvatarUploadRequest(BaseModel):
+    # Metadata of the file the client is about to upload; the bytes go straight to R2.
+    mime_type: Literal["image/jpeg", "image/png", "image/webp"]
+    size: int
+
+
+class AvatarUploadResponse(BaseModel):
+    # PUT the image here with exactly `headers` and `size` bytes, before `expires_in` seconds pass.
+    upload_url: str
+    upload_key: str
+    headers: dict[str, str]
+    expires_in: int
+
+
+class AvatarConfirmRequest(BaseModel):
+    upload_key: str

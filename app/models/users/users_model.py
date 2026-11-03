@@ -10,23 +10,25 @@ def get_user(conn: Connection, user_id: int) -> dict | None:
     return UserRow(**row._mapping).model_dump() if row else None
 
 
-def update_user_profile(
-    conn: Connection,
-    user_id: int,
-    name: str | None,
-    set_name: bool,
-    profile: str | None,
-    set_profile: bool,
-) -> dict | None:
-    # The set_* flags tell "leave unchanged" apart from "set to NULL" for profile.
+def update_user_name(conn: Connection, user_id: int, name: str) -> dict | None:
     row = conn.execute(
         text("""
-            UPDATE "Users"
-            SET name = CASE WHEN :set_name THEN :name ELSE name END,
-                profile = CASE WHEN :set_profile THEN :profile ELSE profile END
+            UPDATE "Users" SET name = :name
             WHERE id = :user_id
             RETURNING id, email, name, profile, type
         """),
-        {"user_id": user_id, "name": name, "set_name": set_name, "profile": profile, "set_profile": set_profile},
+        {"user_id": user_id, "name": name},
+    ).fetchone()
+    return UserRow(**row._mapping).model_dump() if row else None
+
+
+def set_user_profile(conn: Connection, user_id: int, profile: str | None) -> dict | None:
+    row = conn.execute(
+        text("""
+            UPDATE "Users" SET profile = :profile
+            WHERE id = :user_id
+            RETURNING id, email, name, profile, type
+        """),
+        {"user_id": user_id, "profile": profile},
     ).fetchone()
     return UserRow(**row._mapping).model_dump() if row else None

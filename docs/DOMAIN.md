@@ -175,9 +175,14 @@ A token is normally valid when `used_at` and `revoked_at` are null and `expires_
 - Any member can add an expense they paid for, edit or delete their own unsettled expenses (see below), and read everything in the room.
 
 ### Profile (name and avatar)
-- Any signed-in user can edit their own `name` and avatar with `PATCH /users/me`. Nobody can edit another user's profile.
+- Any signed-in user can edit their own `name` (`PATCH /users/me`) and avatar (`/users/me/avatar`). Nobody can edit another user's profile.
 - `name`: 1–50 characters after trimming; it can't be removed.
-- Avatar: an `https` URL whose host is in `AVATAR_ALLOWED_HOSTS` (see SETUP.md), stored in `Users.profile`. `null` removes it. The backend only stores the link; images are hosted elsewhere (S3 / R2 planned).
+- Avatar: an image the user uploads to Cloudflare R2; `Users.profile` stores its public URL. A client can never set `profile` to a URL of its choosing:
+  1. `POST /users/me/avatar/upload-url` `{mime_type, size}`: JPEG, PNG or WebP, at most 2 MB. Returns a presigned PUT URL for a new key `tmp/avatars/{user_id}/<uuid>.<ext>`, valid 5 minutes, with the type and size signed in, so R2 rejects any other upload.
+  2. The client PUTs the bytes straight to R2.
+  3. `POST /users/me/avatar/confirm` `{upload_key}`: the key must be the caller's own `tmp/avatars/{user_id}/` key, and the uploaded object must exist with the signed type and at most 2 MB, else `400`. The object is copied to `avatars/{user_id}/<uuid>.<ext>` (cached as immutable) and `profile` points at it.
+  - Unconfirmed uploads stay in `tmp/`, which an R2 lifecycle rule empties after a day.
+  - Replacing or removing (`DELETE /users/me/avatar`) an avatar deletes the old object, best-effort, after the response. Provider photos (Google / Facebook URLs) are never deleted; they aren't ours.
 - Login never overwrites an edited profile: the provider's name and photo only fill values that are empty. So a user who removes their avatar gets the provider photo back on their next login.
 - Edits show up everywhere the user appears (members, splits, room previews), since those read `Users` directly.
 

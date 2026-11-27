@@ -48,11 +48,29 @@ Supabase dev database instead, point these at it — and read
 | `REDIS_URL` | yes | placeholder | Auth / room-access cache and the `rg:emails` event stream |
 | `CACHE_TTL_SECONDS` | no | `604800` (7 days) | TTL for cached user and room-access entries |
 
+### Rate limiting
+
+| Variable | Required | Default | Purpose |
+|----------|----------|---------|---------|
+| `TRUSTED_PROXY_IP_HEADER` | no (**set it in production**) | unset | Header the proxy writes the real client IP into: `x-real-ip` on Vercel. Unset → the header is ignored and the peer address is used, which on Vercel is the proxy, so every client would share one bucket. Never set it where no proxy overwrites the header — clients could then fake their IP |
+| `GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR` | no | `500` | Guest sign-ups allowed per hour across all clients. Raise it for a launch spike |
+
 ### Push
 
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
 | `FIREBASE_CREDENTIALS_JSON` | no | empty | Firebase service-account JSON, on one line. Push is disabled when unset. |
+
+### Avatar storage (Cloudflare R2)
+
+All five are needed together; while any is missing, the `/users/me/avatar` routes return `503` and everything else works. See [Cloudflare R2](#cloudflare-r2-avatars) below.
+
+| Variable | Required | Default | Purpose |
+|----------|----------|---------|---------|
+| `R2_ACCOUNT_ID` | no | empty | Cloudflare account ID; the S3 endpoint is `https://<id>.r2.cloudflarestorage.com` |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | no | empty | R2 API token with Object Read & Write on the avatar bucket only |
+| `R2_BUCKET` | no | empty | Bucket name |
+| `AVATAR_PUBLIC_BASE_URL` | no | empty | Public origin the bucket is served from, e.g. `https://avatars.roomgrub.app`. Avatar URLs are this plus the object key |
 
 ### Tests
 
@@ -76,9 +94,11 @@ With the untouched `.env.example`:
 | Feature | Works? | Notes |
 |---------|--------|-------|
 | API, database, tests | yes | |
+| Rate limiting | off | Fails open with Redis; every guest sign-up is allowed |
 | Caching | degrades | The placeholder `REDIS_URL` is unreachable; every cache call fails open to Postgres and the circuit breaker stops retrying for 30s at a time |
 | Events (`welcome`, `expense_split`) | no | Publish fails, is logged, and the request succeeds anyway |
 | Push | no | Skipped with a one-time warning |
+| Avatar upload | no | `/users/me/avatar` routes return `503` until the R2 variables are set |
 | Login | no | Needs a real `GOOGLE_CLIENT_ID` (or a Facebook token) |
 
 Without login you can still exercise the API: mint a token for an existing
@@ -129,6 +149,18 @@ Any Redis 5+ works, including a local one (`redis://localhost:6379`) — streams
 3. Don't commit the key file — `fcm-key.json` is already in `.gitignore`.
 
 The Firebase project must be the same one the Android app is built against, or FCM rejects the device tokens with a sender-ID mismatch (and the backend prunes them).
+
+---
+
+## Cloudflare R2 (avatars)
+
+Avatar images go straight from the apps to R2 through presigned upload URLs; the backend never receives the bytes. Flow and rules: `/users/me/avatar` in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+1. Create a bucket (e.g. `roomgrub-avatars`).
+2. Make it public through a **custom domain** (e.g. `avatars.roomgrub.app`) so Cloudflare's CDN serves and caches it. Set `AVATAR_PUBLIC_BASE_URL` to that origin.
+3. Add a **lifecycle rule**: delete objects with prefix `tmp/` after 1 day. Uploads land in `tmp/` and are moved out on confirm, so this removes uploads that were never confirmed.
+4. Add a **CORS policy** so browsers can upload: allow method `PUT` and header `Content-Type` from `https://roomgrub.app`, `https://roomgrub.broccly.in` and `http://localhost:3000`. The native app doesn't need CORS.
+5. Create an **R2 API token** with Object Read & Write on this bucket only, and set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`.
 
 ---
 

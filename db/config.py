@@ -60,8 +60,38 @@ def get_redis_url():
 def get_cache_ttl_seconds() -> int:
   return int(os.environ.get("CACHE_TTL_SECONDS", "604800"))
 
+def get_trusted_proxy_ip_header() -> str | None:
+  # Header the proxy in front of the app writes the real client IP into (x-real-ip on
+  # Vercel). Unset means no trusted proxy: the header is ignored, since anyone can send it.
+  return os.environ.get("TRUSTED_PROXY_IP_HEADER") or None
+
+def get_guest_signup_global_limit_per_hour() -> int:
+  limit = int(os.environ.get("GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR", "50"))
+  if limit <= 0:
+    raise ValueError("GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR must be positive")
+  return limit
+
 def get_google_client_id():
   return os.environ["GOOGLE_CLIENT_ID"]
 
 def get_firebase_credentials_json() -> str | None:
   return os.environ.get("FIREBASE_CREDENTIALS_JSON")
+
+# Cloudflare R2 (S3-compatible) for avatar uploads. All optional: when any is missing,
+# the avatar upload routes return 503 and everything else works.
+def get_r2_account_id() -> str | None:
+  return os.environ.get("R2_ACCOUNT_ID") or None
+
+def get_r2_access_key_id() -> str | None:
+  return os.environ.get("R2_ACCESS_KEY_ID") or None
+
+def get_r2_secret_access_key() -> str | None:
+  return os.environ.get("R2_SECRET_ACCESS_KEY") or None
+
+def get_r2_bucket() -> str | None:
+  return os.environ.get("R2_BUCKET") or None
+
+def get_avatar_public_base_url() -> str | None:
+  # Public origin the bucket is served from, e.g. https://avatars.roomgrub.app
+  url = os.environ.get("AVATAR_PUBLIC_BASE_URL") or None
+  return url.rstrip("/") if url else None

@@ -32,10 +32,12 @@ def get_current_user(
 
     cached = get_cached_user(redis_client, user_id)
     if cached is not None:
+        # Entries cached before Phase C have no type; only registered users existed then.
+        cached.setdefault("type", "registered")
         return cached
 
     row = conn.execute(
-        text('SELECT id, email, name, profile FROM "Users" WHERE id = :id'),
+        text('SELECT id, email, name, profile, type FROM "Users" WHERE id = :id'),
         {"id": user_id},
     ).fetchone()
 

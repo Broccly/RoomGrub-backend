@@ -1,7 +1,9 @@
+import math
 import os
 from typing import Generator
 
 import pytest
+import redis
 from sqlalchemy import Connection, create_engine, text
 from fastapi.testclient import TestClient
 
@@ -11,30 +13,116 @@ from app.models.rooms.rooms_model import insert_room, insert_user_room
 from app.models.expenses.expenses_model import insert_expense, insert_spending_splits, upsert_room_balance_summary_delta
 from app.models.members.members_model import get_members
 from db.engine import db_conn
+from db import redis_circuit
 from db.redis_client import redis_conn
 from main import app
 
 
 class FakeRedis:
-    """In-memory stand-in for redis.Redis, supporting only the get/setex/delete
-    calls used by the auth cache — keeps e2e tests from needing a live Redis."""
+    """In-memory stand-in for redis.Redis — keeps e2e tests from needing a live Redis.
+
+    Supports get/setex/delete (auth cache), xadd (events) and a MULTI pipeline of
+    set(nx, ex)/incr/ttl (rate limiter). Key expiry follows `now`, which tests advance
+    to move past a window. Set `fail = True` to make every call raise like an outage.
+    """
 
     def __init__(self) -> None:
         self._store: dict[str, str] = {}
+        self._expires_at: dict[str, float] = {}
         self.streams: dict[str, list[dict]] = {}
+        self.now = 0.0
+        self.fail = False
+
+    def _check(self) -> None:
+        if self.fail:
+            raise redis.ConnectionError("FakeRedis is down")
+
+    def _expire_stale(self, key: str) -> None:
+        expires_at = self._expires_at.get(key)
+        if expires_at is not None and expires_at <= self.now:
+            self._store.pop(key, None)
+            self._expires_at.pop(key, None)
 
     def get(self, key: str) -> str | None:
+        self._check()
+        self._expire_stale(key)
         return self._store.get(key)
 
     def setex(self, key: str, ttl: int, value: str) -> None:
+        self._check()
         self._store[key] = value
+        self._expires_at[key] = self.now + ttl
+
+    def set(self, key: str, value, ex: int | None = None, nx: bool = False) -> bool | None:
+        self._check()
+        self._expire_stale(key)
+        if nx and key in self._store:
+            return None
+        self._store[key] = str(value)
+        if ex is not None:
+            self._expires_at[key] = self.now + ex
+        else:
+            self._expires_at.pop(key, None)
+        return True
+
+    def incr(self, key: str) -> int:
+        self._check()
+        self._expire_stale(key)
+        value = int(self._store.get(key, "0")) + 1
+        self._store[key] = str(value)
+        return value
+
+    def ttl(self, key: str) -> int:
+        self._check()
+        self._expire_stale(key)
+        if key not in self._store:
+            return -2
+        expires_at = self._expires_at.get(key)
+        return -1 if expires_at is None else math.ceil(expires_at - self.now)
 
     def delete(self, *keys: str) -> None:
+        self._check()
         for key in keys:
             self._store.pop(key, None)
+            self._expires_at.pop(key, None)
 
     def xadd(self, stream: str, fields: dict) -> None:
+        self._check()
         self.streams.setdefault(stream, []).append(fields)
+
+    def pipeline(self, transaction: bool = True) -> "FakePipeline":
+        return FakePipeline(self)
+
+
+class FakePipeline:
+    """Queues calls and runs them together on execute(), like a MULTI/EXEC pipeline."""
+
+    def __init__(self, redis_client: FakeRedis) -> None:
+        self._redis = redis_client
+        self._calls: list = []
+
+    def __getattr__(self, name: str):
+        method = getattr(self._redis, name)
+
+        def queue(*args, **kwargs):
+            self._calls.append((method, args, kwargs))
+            return self
+
+        return queue
+
+    def execute(self) -> list:
+        self._redis._check()
+        calls, self._calls = self._calls, []
+        return [method(*args, **kwargs) for method, args, kwargs in calls]
+
+
+@pytest.fixture(autouse=True)
+def _reset_redis_circuit():
+    # A test that simulates a Redis outage trips the module-global circuit breaker;
+    # without this, the next 30 s of tests would skip Redis entirely.
+    redis_circuit.reset()
+    yield
+    redis_circuit.reset()
 
 
 def _get_test_db_url() -> str:
@@ -108,8 +196,8 @@ def make_user(conn):
 
 @pytest.fixture
 def make_room(conn):
-    def _make_room(admin_user: dict) -> dict:
-        room = insert_room(conn)
+    def _make_room(admin_user: dict, name: str | None = None) -> dict:
+        room = insert_room(conn, name)
         insert_user_room(conn, admin_user["id"], room["id"], role="Admin")
         return room
 

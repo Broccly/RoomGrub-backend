@@ -6,6 +6,7 @@ from db.engine import db_conn
 from db.redis_client import redis_conn
 from app.api.auth.schemas import (
     ErrorResponse,
+    GuestSignupRequest,
     LoginRequest,
     LoginResponse,
     LogoutRequest,
@@ -13,6 +14,7 @@ from app.api.auth.schemas import (
     TokenResponse,
 )
 from app.services.auth import auth_services
+from app.dependencies.rate_limit import guest_signup_rate_limit
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
@@ -24,6 +26,20 @@ def login_endpoint(
     redis_client: redis.Redis = Depends(redis_conn),
 ) -> LoginResponse:
     return auth_services.login(conn, body.provider, body.token, redis_client)
+
+
+@router.post(
+    "/guest",
+    response_model=LoginResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(guest_signup_rate_limit)],
+    responses={429: {"model": ErrorResponse}},
+)
+def guest_signup_endpoint(
+    body: GuestSignupRequest,
+    conn: Connection = Depends(db_conn),
+) -> LoginResponse:
+    return auth_services.guest_signup(conn, body.name)
 
 
 @router.post("/refresh", response_model=TokenResponse, responses={401: {"model": ErrorResponse}})

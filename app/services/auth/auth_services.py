@@ -4,6 +4,7 @@ from sqlalchemy import Connection
 from app.models.auth.auth_model import (
     delete_dead_refresh_tokens,
     get_refresh_token_for_update,
+    insert_guest_user,
     insert_refresh_token,
     lock_refresh_token_family,
     mark_refresh_token_used,
@@ -13,6 +14,7 @@ from app.models.auth.auth_model import (
 from app.utils.auth_providers import verify_provider_token
 from app.utils.jwt_utils import access_token_expires_in, create_jwt, generate_refresh_token, hash_refresh_token
 from app.events.publisher import publish_event
+from app.cache.auth_cache import invalidate_cached_user
 from db.config import get_refresh_token_expiry_days
 import redis
 
@@ -54,6 +56,8 @@ def login(conn: Connection, provider: str, token: str, redis_client: redis.Redis
         name=user_info["name"],
         profile=user_info["picture"],
     )
+    # The upsert may have filled an empty name or photo; drop the copy get_current_user caches.
+    invalidate_cached_user(redis_client, user["id"])
     if user["inserted"]:
         publish_event(redis_client, event_type="welcome", payload={"email": user_info["email"], "name": user_info["name"]})
 
@@ -62,6 +66,14 @@ def login(conn: Connection, provider: str, token: str, redis_client: redis.Redis
     # Each login starts its own family, so every device has an independent session.
     refresh_token = _issue_refresh_token(conn, user["id"], uuid.uuid4(), now)
 
+    return {**_token_pair(user, refresh_token), "user": user}
+
+
+def guest_signup(conn: Connection, name: str) -> dict:
+    # No welcome event: a guest has no email address to send it to.
+    user = insert_guest_user(conn, name)
+    now = datetime.now(timezone.utc)
+    refresh_token = _issue_refresh_token(conn, user["id"], uuid.uuid4(), now)
     return {**_token_pair(user, refresh_token), "user": user}
 
 

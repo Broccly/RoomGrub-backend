@@ -13,16 +13,16 @@ For a visual walkthrough of the expense → split → balance flow, open [domain
 Table names are case-sensitive in Postgres — mixed-case names must be double-quoted in SQL (`"Users"`, `"Rooms"`, `"UserRooms"`, `"Spendings"`, `"SpendingSplits"`, `"RoomBalanceSummary"`, `"Invite"`). `notifications`, `fcm_tokens` and `refresh_tokens` are lower-case.
 
 ### Users
-A registered person, created on first login (Google or Facebook — see [AUTH.md](AUTH.md)).
+A person using the app. A `registered` user is created on first login (Google or Facebook); a `guest` by `POST /auth/guest` with only a name — see [AUTH.md](AUTH.md).
 
 | Field      | Type      | Notes                                          |
 |------------|-----------|------------------------------------------------|
 | id         | bigint PK | Used as `sub` in the JWT and as FK everywhere new |
 | uid        | varchar   | Stable UUID, generated on insert, never changes. Not exposed by the API |
 | email      | varchar   | Unique, nullable (guests and placeholders will have none). Login matches users by it |
-| name       | text      | Refreshed from the provider on each login      |
-| profile    | text      | Avatar URL. Several users may share one        |
-| type       | text      | `registered` / `guest` / `placeholder`. Only `registered` exists today — see [GUEST_ACCESS.md](GUEST_ACCESS.md) |
+| name       | text      | Set from the provider at sign-up; editable by the user. A later login only fills it when empty |
+| profile    | text      | Avatar URL. Set from the provider at sign-up; editable by the user (`avatar` in `PATCH /users/me`). A later login only fills it when empty. Several users may share one |
+| type       | text      | `registered` / `guest` / `placeholder`. A guest has no email and can do everything a registered user can; `placeholder` is not created yet — see [GUEST_ACCESS.md](GUEST_ACCESS.md) |
 | created_at | timestamp |                                                |
 
 ### Rooms
@@ -32,10 +32,10 @@ A shared household / group. Deliberately thin — member count and admin are **d
 |------------|-----------|------------------------------------------|
 | id         | bigint PK |                                          |
 | uid        | varchar   | Stable UUID, generated on insert. Not exposed by the API |
-| name       | text      | Nullable. Not exposed by the API yet (Phase B of GUEST_ACCESS.md) |
+| name       | text      | Nullable: set on create, renamed by an Admin. 1–50 chars after trimming. `null` for rooms created before names existed; clients show a fallback |
 | created_at | timestamp |                                          |
 
-API responses expose `members` (count of `UserRooms` rows) and the room's longest-standing Admin as `admin` (their email, or null), `admin_user_id` and `admin_name`. `GET /rooms` also returns `member_preview` per room: the first 4 members by join date as `{profile, label}`, where `label` is the member's name, or their email when the name is empty — just enough to draw avatars.
+API responses expose `name`, `members` (count of `UserRooms` rows) and the room's longest-standing Admin as `admin` (their email, or null), `admin_user_id` and `admin_name`. `GET /rooms` also returns `member_preview` per room: the first 4 members by join date as `{profile, label}`, where `label` is the member's name, or their email when the name is empty — just enough to draw avatars.
 
 ### UserRooms (membership)
 Many-to-many join between Users ↔ Rooms with a role.
@@ -171,8 +171,20 @@ A token is normally valid when `used_at` and `revoked_at` are null and `expires_
 ### Roles
 - A room's creator becomes its first `Admin`. A room can have more than one Admin.
 - An Admin cannot demote themselves, cannot remove themselves, and cannot exit the room — exiting is only open to non-admins.
-- Only Admins can: add expenses for others, edit or delete other people's expenses, change member roles, remove members, create invite links, settle the room, delete the room.
+- Only Admins can: add expenses for others, edit or delete other people's expenses, change member roles, remove members, create invite links, settle the room, rename the room, delete the room.
 - Any member can add an expense they paid for, edit or delete their own unsettled expenses (see below), and read everything in the room.
+
+### Profile (name and avatar)
+- Any signed-in user can edit their own `name` (`PATCH /users/me`) and avatar (`/users/me/avatar`). Nobody can edit another user's profile.
+- `name`: 1–50 characters after trimming; it can't be removed.
+- Avatar: an image the user uploads to Cloudflare R2; `Users.profile` stores its public URL. A client can never set `profile` to a URL of its choosing:
+  1. `POST /users/me/avatar/upload-url` `{mime_type, size}`: JPEG, PNG or WebP, at most 2 MB. Returns a presigned PUT URL for a new key `tmp/avatars/{user_id}/<uuid>.<ext>`, valid 5 minutes, with the type and size signed in, so R2 rejects any other upload.
+  2. The client PUTs the bytes straight to R2.
+  3. `POST /users/me/avatar/confirm` `{upload_key}`: the key must be the caller's own `tmp/avatars/{user_id}/` key, and the uploaded object must exist with the signed type and at most 2 MB, else `400`. The object is copied to `avatars/{user_id}/<uuid>.<ext>` (cached as immutable) and `profile` points at it.
+  - Unconfirmed uploads stay in `tmp/`, which an R2 lifecycle rule empties after a day.
+  - Replacing or removing (`DELETE /users/me/avatar`) an avatar deletes the old object, best-effort, after the response. Provider photos (Google / Facebook URLs) are never deleted; they aren't ours.
+- Login never overwrites an edited profile: the provider's name and photo only fill values that are empty. So a user who removes their avatar gets the provider photo back on their next login.
+- Edits show up everywhere the user appears (members, splits, room previews), since those read `Users` directly.
 
 ### Adding an expense
 1. `money` must be greater than 0.
@@ -255,7 +267,6 @@ All of these are best-effort and never fail the request.
 Not built yet. The design is in [GUEST_ACCESS.md](GUEST_ACCESS.md). What it changes in this domain:
 
 - **Users.type** gains `guest` (signs up with only a name and gets RoomGrub tokens) and `placeholder` (a friend an Admin adds to one room by name; can't sign in until claimed) rows. The column, nullable `email` and `user_id`-based payer lookups are already in place (Phase A).
-- **Rooms.name** becomes part of the API: set on create, renamed by an Admin.
 - **room_share_links** (new): a reusable, revocable join link per room, alongside the single-use `Invite`.
 - **Merging users**: claiming a placeholder through a share link, or linking a guest to an existing account, moves the source user's memberships, expenses, splits and balances to the target. Refused if both are members of the same room.
 

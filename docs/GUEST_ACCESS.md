@@ -1,6 +1,6 @@
 # RoomGrub Backend — Guest Access & Growth (design spec)
 
-**Status: planned — nothing in this document is built yet.** It is the design for [PLAN.md](PLAN.md) Phase 12. The checklist is in [TODOS.md](TODOS.md). [DOMAIN.md](DOMAIN.md), [AUTH.md](AUTH.md) and [ARCHITECTURE.md](ARCHITECTURE.md) keep describing what is built today. When a phase below ships, move its rules into those docs and mark the phase done here.
+**Status: Phases A and B are built; C–F are planned.** It is the design for [PLAN.md](PLAN.md) Phase 12. The checklist is in [TODOS.md](TODOS.md). [DOMAIN.md](DOMAIN.md), [AUTH.md](AUTH.md) and [ARCHITECTURE.md](ARCHITECTURE.md) keep describing what is built today. When a phase below ships, move its rules into those docs and mark the phase done here.
 
 ---
 
@@ -65,33 +65,46 @@ Migration `20261030120000_users_type_and_room_cleanup`, plus the code changes be
 
 ---
 
-## Phase B: room names and profile edits (features 4 and 2)
+## Phase B: room names and profile edits (features 4 and 2) — done
+
+No migration (`Rooms.name` came with Phase A). All changes are additive for current clients. The rules now live in DOMAIN.md, AUTH.md and ARCHITECTURE.md.
 
 **Room name**
-- `POST /rooms` takes an optional body `{ "name": str }`, 1–50 characters after trimming. It is optional on the server because current clients send no body. The new clients make it required in the UI.
-- `name` is added to `RoomResponse`, so it appears in the list, create, summary and dashboard responses. It is `null` for old rooms; clients show a fallback.
-- `PATCH /rooms/{room_id}` `{ "name" }` lets an Admin rename the room.
+- `POST /rooms` takes an optional body `{ "name" }`: 1–50 characters after trimming, else 422. A request with no body still works, for current clients. The new clients make the name required in the UI.
+- `name` is in every room response (list, create, summary, dashboard). It is `null` for old rooms; clients show a fallback. Old rooms are not backfilled.
+- `PATCH /rooms/{room_id}` `{ "name" }`: Admin only; returns the room.
+- `GET /invites/{token}` and `POST /rooms/{room_id}/invites` return `room_name`, so the invite screen can name the room.
 
 **Profile**
-- New domain `users` with `PATCH /api/v1/users/me` `{ "name"?, "avatar"? }` and `GET /api/v1/users/me`, open to any authenticated user.
-  - `name`: 1–50 characters after trimming, never empty.
-  - `avatar`: stored in `Users.profile`. See open decision 4 for what values are allowed.
-  - Invalidates `auth:user:{id}`.
-- `upsert_user` on login fills `name` and `profile` only when they are empty. It no longer overwrites an edited profile with the provider's values. **This is a behaviour change**; note it in the CHANGELOG.
-- Login also invalidates `auth:user:{id}`. This closes the existing TODO.
+- New `users` domain, for any signed-in user:
+  - `GET /users/me` returns `id`, `email`, `name`, `profile`, `type`.
+  - `PATCH /users/me` `{ "name" }`: 1–50 characters after trimming, else 422. Any other field is 422.
+  - Avatar upload to Cloudflare R2 (`app/utils/r2_storage.py`): `POST /users/me/avatar/upload-url` → the client PUTs straight to R2 → `POST /users/me/avatar/confirm` `{ upload_key }`; `DELETE /users/me/avatar`. The backend never receives image bytes, and a client can only confirm its own verified upload, never set an arbitrary URL. Rules in DOMAIN.md → Profile.
+  - Every change invalidates `auth:user:{id}`.
+- Login fills `name` and `profile` from the provider only when they are empty, so edits are never overwritten (a removed avatar comes back from the provider on the next login). Login also invalidates `auth:user:{id}`.
+- `type` is read from the database by `/users/me`; `get_current_user` still doesn't carry it (Phase C).
 
 ---
 
-## Phase C: guest sign-up (feature 1)
+## Phase C: guest sign-up (feature 1) — done
 
-- `POST /api/v1/auth/guest` `{ "name", "avatar"? }`, public:
+The rules now live in AUTH.md (endpoint, `type` on `get_current_user`) and ARCHITECTURE.md (Rate limiting).
+
+- `POST /api/v1/auth/guest` `{ "name" }`, public, `201`:
   - creates a `Users` row with `type = 'guest'` and `email = NULL` (`uid` comes from the column default);
   - adds `type` to the `get_current_user` dict and its cached `auth:user:{id}` payload (a cached entry without it is a pre-Phase-C registered user);
   - starts a refresh-token family and returns the same body as `/auth/login`.
   - No `welcome` event, since there is no email address to send it to.
 - From then on the guest uses `/auth/refresh` and `/auth/logout` exactly like a registered user.
 - A guest can do everything a registered user can: create rooms (and so be an Admin), add expenses, join rooms, and register an FCM token.
-- **Abuse control:** this is the first public endpoint that creates rows. Add a per-IP rate limit, Redis-backed and fail-open, consistent with the "Redis is never a dependency" rule. Possibly reuse it for `/auth/login` and `/join`.
+- **No `avatar` in the body.** Phase B made avatars R2 uploads that need an access token, so a guest adds one after sign-up through `/users/me/avatar`. Sending `avatar` is `422`.
+- `/auth/login`'s `user` also gains `type` (additive).
+- **Abuse control:** this is the first public endpoint that creates rows, so it is rate-limited — our own Redis fixed-window limiter, fail-open through the existing circuit breaker:
+  - per IP: 5 attempts per 10 minutes and 20 per day; globally: `GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR` (default 500) per hour, logged when hit;
+  - every attempt counts, including ones that fail validation; over the limit → `429` with `Retry-After`;
+  - the client IP comes from `TRUSTED_PROXY_IP_HEADER` (`x-real-ip` on Vercel) only when that is set, and IPv6 is bucketed by its /64;
+  - limits are kept generous because carrier-grade NAT puts many real users behind one IPv4 address; the global cap is the backstop against attacks spread over many IPs.
+  - The limiter is generic (`app/dependencies/rate_limit.py`), ready for `/auth/login` and `/join`, but only `/auth/guest` uses it.
 - **Session loss:** the device's refresh token is a guest's only credential. Uninstalling the app, clearing its data, or the 90-day idle window ending loses the account. The apps should prompt guests to link an account (Phase F) at good moments, such as after creating a room or adding a first expense. See open decision 2.
 
 ---
@@ -191,7 +204,7 @@ At most one active link per room (partial unique index on `room_id WHERE revoked
 | 1 | ~~Real `NULL` emails, or made-up ones?~~ | Decided: real `NULL`s (Phase A, done) |
 | 2 | How do we handle a guest losing their session (uninstall, cleared data, 90 days idle)? | v1: accept it, and have clients push linking. Consider a longer `REFRESH_TOKEN_EXPIRY_DAYS` for guests. A recovery code can come later |
 | 3 | Do old app versions break on `null` emails? | Check before Phase D; gate Phase D on a minimum client version if they do |
-| 4 | Avatar values: free URL, preset keys, or uploads? | Preset keys (e.g. `preset:fox`) plus provider photo URLs. Uploads need storage and are out of scope |
+| 4 | ~~Avatar values: free URL, preset keys, or uploads?~~ | Decided: uploads to Cloudflare R2 through presigned URLs; `profile` stores the public URL (Phase B, done) |
 | 5 | Who can see and share the room link: any member or Admins only? | Any member can read and share it; only Admins create, rotate or disable it |
 | 6 | Should a room whose only Admin is a guest get special handling (that Admin's session could be lost)? | Not in v1. Revisit together with decision 2 |
 | 7 | Read-only public view of a room without joining? | Out of scope. The link is for joining |

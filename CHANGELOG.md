@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Invite responses (`POST /rooms/{room_id}/invites`, `GET /invites/{token}`) include `room_name`
 - `GET /users/me` (own `id`, `email`, `name`, `profile`, `type`) and `PATCH /users/me` to edit your own `name`
 - Avatar upload to Cloudflare R2: `POST /users/me/avatar/upload-url` returns a presigned PUT (JPEG / PNG / WebP, ≤ 2 MB, type and size signed), the client uploads straight to R2, and `POST /users/me/avatar/confirm` verifies the upload and sets `profile` to its public URL. `DELETE /users/me/avatar` removes it. Old avatar objects are deleted. New optional settings `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `AVATAR_PUBLIC_BASE_URL` (the routes return `503` without them); new dependency `boto3`
+- Guest sign-up (guest access Phase C): `POST /auth/guest` `{name}` creates a `guest` user with no email and returns the same body as `/auth/login` (`201`); no `welcome` event. Guests refresh, log out and use the API like registered users
+- Rate limiting for `POST /auth/guest`: 5 attempts per 10 minutes and 20 per day per client IP, plus a global hourly cap; `429` with `Retry-After` when exceeded. Redis-backed and fail-open. New settings `TRUSTED_PROXY_IP_HEADER` (set to `x-real-ip` on Vercel) and `GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR` (default 500)
+- The `user` in the `/auth/login` response includes `type`, and so does the user dict `get_current_user` returns and caches
 
 ### Changed
 

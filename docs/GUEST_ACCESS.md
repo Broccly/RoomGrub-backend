@@ -86,16 +86,25 @@ No migration (`Rooms.name` came with Phase A). All changes are additive for curr
 
 ---
 
-## Phase C: guest sign-up (feature 1)
+## Phase C: guest sign-up (feature 1) — done
 
-- `POST /api/v1/auth/guest` `{ "name", "avatar"? }`, public:
+The rules now live in AUTH.md (endpoint, `type` on `get_current_user`) and ARCHITECTURE.md (Rate limiting).
+
+- `POST /api/v1/auth/guest` `{ "name" }`, public, `201`:
   - creates a `Users` row with `type = 'guest'` and `email = NULL` (`uid` comes from the column default);
   - adds `type` to the `get_current_user` dict and its cached `auth:user:{id}` payload (a cached entry without it is a pre-Phase-C registered user);
   - starts a refresh-token family and returns the same body as `/auth/login`.
   - No `welcome` event, since there is no email address to send it to.
 - From then on the guest uses `/auth/refresh` and `/auth/logout` exactly like a registered user.
 - A guest can do everything a registered user can: create rooms (and so be an Admin), add expenses, join rooms, and register an FCM token.
-- **Abuse control:** this is the first public endpoint that creates rows. Add a per-IP rate limit, Redis-backed and fail-open, consistent with the "Redis is never a dependency" rule. Possibly reuse it for `/auth/login` and `/join`.
+- **No `avatar` in the body.** Phase B made avatars R2 uploads that need an access token, so a guest adds one after sign-up through `/users/me/avatar`. Sending `avatar` is `422`.
+- `/auth/login`'s `user` also gains `type` (additive).
+- **Abuse control:** this is the first public endpoint that creates rows, so it is rate-limited — our own Redis fixed-window limiter, fail-open through the existing circuit breaker:
+  - per IP: 5 attempts per 10 minutes and 20 per day; globally: `GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR` (default 500) per hour, logged when hit;
+  - every attempt counts, including ones that fail validation; over the limit → `429` with `Retry-After`;
+  - the client IP comes from `TRUSTED_PROXY_IP_HEADER` (`x-real-ip` on Vercel) only when that is set, and IPv6 is bucketed by its /64;
+  - limits are kept generous because carrier-grade NAT puts many real users behind one IPv4 address; the global cap is the backstop against attacks spread over many IPs.
+  - The limiter is generic (`app/dependencies/rate_limit.py`), ready for `/auth/login` and `/join`, but only `/auth/guest` uses it.
 - **Session loss:** the device's refresh token is a guest's only credential. Uninstalling the app, clearing its data, or the 90-day idle window ending loses the account. The apps should prompt guests to link an account (Phase F) at good moments, such as after creating a room or adding a first expense. See open decision 2.
 
 ---

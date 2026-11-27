@@ -107,8 +107,8 @@ Indexes on `user_id` and `family_id`. A token is **valid** when it exists,
 
 ## Endpoints
 
-All three are public — none requires an access token, because the access
-token may already be expired when they are called.
+All four are public. Login, refresh and logout need no access token because it
+may already be expired when they are called; guest sign-up is how a guest gets one.
 
 ### Login
 
@@ -126,7 +126,7 @@ POST /api/v1/auth/login
   "token_type": "bearer",
   "expires_in": 900,               // access token lifetime, seconds
   "refresh_token": "<opaque>",
-  "user": { "id": 42, "email": "user@example.com", "name": "Full Name", "profile": "https://avatar-url" }
+  "user": { "id": 42, "email": "user@example.com", "name": "Full Name", "profile": "https://avatar-url", "type": "registered" }
 }
 ```
 
@@ -144,6 +144,31 @@ is first inserted and is never rewritten.
 
 Every login starts a new refresh-token family, so each device has its own
 session and logging out on one does not affect the others.
+
+### Guest sign-up
+
+```
+POST /api/v1/auth/guest
+
+{ "name": "Ravi" }               // 1–50 characters after trimming; no other fields
+
+201: same body as login, with "user": { "id": 43, "email": null, "name": "Ravi", "profile": null, "type": "guest" }
+```
+
+| Failure | Status |
+|---------|--------|
+| Blank or too-long name, missing body, any other field (e.g. `avatar`) | 422 |
+| Rate limit exceeded (5 per 10 min / 20 per day per IP, or the global hourly cap) | 429, with `Retry-After` |
+
+Creates a `Users` row with `type = 'guest'` and no email, and starts a
+refresh-token family. There is no `welcome` event, since there is no address to
+send it to. From then on the guest uses `/auth/refresh` and `/auth/logout` like
+anyone else, and can do everything a registered user can. An avatar is added
+afterwards through `/users/me/avatar`, which needs the access token.
+
+The device's refresh token is the guest's only credential: losing it (uninstall,
+cleared data, 90 days idle) loses the account. Rate limiting is described in
+the Rate Limiting section of [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Refresh
 
@@ -220,11 +245,11 @@ def get_current_user(
 
 1. Decode the bearer token with `JWT_SECRET`. Expired → `401 Token expired`; anything else invalid → `401 Invalid token`.
 2. Read `sub`. Missing → `401 Token missing subject claim`.
-3. Look up `auth:user:{user_id}` in Redis. Hit → return it.
-4. Miss → `SELECT id, email, name, profile FROM "Users" WHERE id = :id`. No row → `401 User not found`.
+3. Look up `auth:user:{user_id}` in Redis. Hit → return it. An entry cached before guest sign-up has no `type`; it gets `type = "registered"`, since only registered users existed then.
+4. Miss → `SELECT id, email, name, profile, type FROM "Users" WHERE id = :id`. No row → `401 User not found`.
 5. Cache the row and return it.
 
-The result is a plain `dict` (`id`, `email`, `name`, `profile`) — there are no
+The result is a plain `dict` (`id`, `email`, `name`, `profile`, `type`) — there are no
 ORM objects anywhere in this project.
 
 `401 Token expired` is the client's cue to call `/auth/refresh`.
@@ -290,7 +315,7 @@ Both lookups are cached in Redis with a 7-day TTL (`CACHE_TTL_SECONDS`):
 
 | Key | Value | Invalidated on |
 |-----|-------|----------------|
-| `auth:user:{user_id}` | `{id, email, name, profile}` | Login, profile edit (`PATCH /users/me`, avatar confirm / delete) |
+| `auth:user:{user_id}` | `{id, email, name, profile, type}` | Login, profile edit (`PATCH /users/me`, avatar confirm / delete) |
 | `access:{user_id}:{room_id}` | `{id, role}` | Invite accept, role change, member remove, room exit, room delete |
 
 Redis is fail-open: any error falls through to Postgres, and a circuit breaker
@@ -310,7 +335,7 @@ Postgres.
 
 - **Layering.** SQL in `app/models/auth/auth_model.py`, row validators in
   `app/models/auth/schemas.py`, logic in `app/services/auth/auth_services.py`
-  (`login`, `refresh`, `logout`). The service raises the plain
+  (`login`, `guest_signup`, `refresh`, `logout`). The service raises the plain
   `InvalidRefreshTokenError`; the router turns it into the 401.
 - **The reuse revocation must survive the 401.** `db_conn()` rolls the
   transaction back when the request errors, so "revoke the family, then raise
@@ -349,6 +374,8 @@ Postgres.
 | `GOOGLE_CLIENT_ID` | yes | Expected `aud` of Google `id_token`s |
 | `REDIS_URL` | yes | Auth / room-access cache and event stream |
 | `CACHE_TTL_SECONDS` | no (604800) | TTL for both cache keys |
+| `TRUSTED_PROXY_IP_HEADER` | no (unset) | Header holding the real client IP for rate limiting; `x-real-ip` on Vercel. Unset → the header is ignored |
+| `GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR` | no (500) | Guest sign-ups allowed per hour across all clients |
 
 ---
 
@@ -365,11 +392,10 @@ Postgres.
 
 ---
 
-## Planned: guest sign-up and account linking
+## Planned: account linking
 
-Not built yet. The design is in [GUEST_ACCESS.md](GUEST_ACCESS.md).
+Not built yet. The design is in [GUEST_ACCESS.md](GUEST_ACCESS.md). Guest sign-up is built — see Endpoints above.
 
-- `POST /api/v1/auth/guest` `{name, avatar?}` (public, rate-limited): creates a `type = 'guest'` user with no email and returns the same token pair as `/auth/login`. Refresh and logout work unchanged. The device's refresh token is the guest's only credential.
 - `POST /api/v1/auth/link` `{provider, token}` (guest only): upgrades the guest in place when the provider email is new, otherwise merges the guest into the existing account and returns that account's tokens.
 - `placeholder` users (friends added by name) never get tokens.
 

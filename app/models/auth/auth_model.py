@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 from sqlalchemy import Connection, text
-from app.models.auth.schemas import RefreshTokenRow, UpsertUserRow
+from app.models.auth.schemas import GuestUserRow, RefreshTokenRow, UpsertUserRow
 
 
 def upsert_user(conn: Connection, email: str, name: str | None, profile: str | None) -> dict:
@@ -15,11 +15,23 @@ def upsert_user(conn: Connection, email: str, name: str | None, profile: str | N
             ON CONFLICT (email) DO UPDATE
               SET name = COALESCE(NULLIF("Users".name, ''), EXCLUDED.name),
                   profile = COALESCE(NULLIF("Users".profile, ''), EXCLUDED.profile)
-            RETURNING id, uid, email, name, profile, (xmax = 0) as inserted
+            RETURNING id, uid, email, name, profile, type, (xmax = 0) as inserted
         """),
         {"email": email, "name": name, "profile": profile},
     ).fetchone()
     return UpsertUserRow(**row._mapping).model_dump()
+
+
+def insert_guest_user(conn: Connection, name: str) -> dict:
+    row = conn.execute(
+        text("""
+            INSERT INTO "Users" (name, type)
+            VALUES (:name, 'guest')
+            RETURNING id, uid, email, name, profile, type
+        """),
+        {"name": name},
+    ).fetchone()
+    return GuestUserRow(**row._mapping).model_dump()
 
 
 def insert_refresh_token(

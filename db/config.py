@@ -60,6 +60,17 @@ def get_redis_url():
 def get_cache_ttl_seconds() -> int:
   return int(os.environ.get("CACHE_TTL_SECONDS", "604800"))
 
+def get_trusted_proxy_ip_header() -> str | None:
+  # Header the proxy in front of the app writes the real client IP into (x-real-ip on
+  # Vercel). Unset means no trusted proxy: the header is ignored, since anyone can send it.
+  return os.environ.get("TRUSTED_PROXY_IP_HEADER") or None
+
+def get_guest_signup_global_limit_per_hour() -> int:
+  limit = int(os.environ.get("GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR", "50"))
+  if limit <= 0:
+    raise ValueError("GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR must be positive")
+  return limit
+
 def get_google_client_id():
   return os.environ["GOOGLE_CLIENT_ID"]
 

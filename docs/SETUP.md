@@ -48,6 +48,13 @@ Supabase dev database instead, point these at it — and read
 | `REDIS_URL` | yes | placeholder | Auth / room-access cache and the `rg:emails` event stream |
 | `CACHE_TTL_SECONDS` | no | `604800` (7 days) | TTL for cached user and room-access entries |
 
+### Rate limiting
+
+| Variable | Required | Default | Purpose |
+|----------|----------|---------|---------|
+| `TRUSTED_PROXY_IP_HEADER` | no (**set it in production**) | unset | Header the proxy writes the real client IP into: `x-real-ip` on Vercel. Unset → the header is ignored and the peer address is used, which on Vercel is the proxy, so every client would share one bucket. Never set it where no proxy overwrites the header — clients could then fake their IP |
+| `GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR` | no | `500` | Guest sign-ups allowed per hour across all clients. Raise it for a launch spike |
+
 ### Push
 
 | Variable | Required | Default | Purpose |
@@ -87,6 +94,7 @@ With the untouched `.env.example`:
 | Feature | Works? | Notes |
 |---------|--------|-------|
 | API, database, tests | yes | |
+| Rate limiting | off | Fails open with Redis; every guest sign-up is allowed |
 | Caching | degrades | The placeholder `REDIS_URL` is unreachable; every cache call fails open to Postgres and the circuit breaker stops retrying for 30s at a time |
 | Events (`welcome`, `expense_split`) | no | Publish fails, is logged, and the request succeeds anyway |
 | Push | no | Skipped with a one-time warning |

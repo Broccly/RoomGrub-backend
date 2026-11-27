@@ -9,7 +9,17 @@ class UpsertUserRow(BaseModel):
     email: str | None
     name: str | None
     profile: str | None
+    type: str
     inserted: bool
+
+
+class GuestUserRow(BaseModel):
+    id: int
+    uid: str
+    email: str | None
+    name: str | None
+    profile: str | None
+    type: str
 
 
 class RefreshTokenRow(BaseModel):

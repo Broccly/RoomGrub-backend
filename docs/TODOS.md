@@ -35,9 +35,10 @@ Design, rules and open decisions: [GUEST_ACCESS.md](GUEST_ACCESS.md). Build the 
 - [ ] Set up the R2 bucket (custom domain, `tmp/` lifecycle rule, CORS, scoped token) and the five env vars in Vercel — checklist in SETUP.md
 - [ ] Clients: ask for a room name on create, show a fallback for `name: null`, add rename (Admin) and a profile edit screen with the upload-url → PUT → confirm flow (resize to ~512 px first, ideally WebP)
 
-**C — Guest sign-up**
-- [ ] `POST /auth/guest` → `type = 'guest'`, normal token pair, no `welcome` event; `type` on `get_current_user` and its cache
-- [ ] Per-IP rate limit (Redis, fail-open) on `/auth/guest`
+**C — Guest sign-up** — done. Follow-ups:
+- [ ] Set `TRUSTED_PROXY_IP_HEADER=x-real-ip` in Vercel before deploying; without it every client shares one rate-limit bucket
+- [ ] Clients: a "continue as guest" flow (name only, avatar afterwards via `/users/me/avatar`); handle `429` using `Retry-After`; prompt guests to link an account (Phase F)
+- [ ] Consider the same limiter on `/auth/login` and `/join` (Phase E)
 
 **D — Friends added by name**
 - [ ] Migration: `Users.created_by`

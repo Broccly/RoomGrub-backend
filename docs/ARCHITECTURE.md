@@ -79,16 +79,19 @@ RoomGrub-backend/
 │   │
 │   ├── dependencies/             # FastAPI dependency injection
 │   │   ├── current_user.py       # get_current_user — verify the access JWT, load user
+│   │   ├── rate_limit.py         # guest_signup_rate_limit — per-IP + global limits, 429 + Retry-After
 │   │   └── room_access.py        # require_room_member / _admin / _non_admin
 │   │
 │   ├── cache/
-│   │   └── auth_cache.py         # Cache-aside helpers for auth/room-access (fail-open, circuit breaker)
+│   │   ├── auth_cache.py         # Cache-aside helpers for auth/room-access (fail-open, circuit breaker)
+│   │   └── rate_limiter.py       # Fixed-window counters in Redis (fail-open, circuit breaker)
 │   │
 │   ├── events/
 │   │   └── publisher.py          # publish_event → Redis stream rg:emails
 │   │
 │   └── utils/
 │       ├── auth_providers.py     # Google / Facebook token verification
+│       ├── client_ip.py          # Client IP as a rate-limit bucket (trusted proxy header, IPv6 /64)
 │       ├── jwt_utils.py          # create_jwt (access token), refresh-token generation and hashing
 │       └── r2_storage.py         # Cloudflare R2: presigned avatar uploads, head / copy / delete
 │
@@ -129,6 +132,7 @@ All routes are prefixed with `/api/v1`. No trailing slashes. "Member" / "Admin" 
 | Method | Path                  | Access | Description                                        |
 |--------|-----------------------|--------|----------------------------------------------------|
 | POST   | `/api/v1/auth/login`  | Public | Exchange a Google/Facebook token for a RoomGrub access token and refresh token; upserts the user (provider name/photo only fill empty values) |
+| POST   | `/api/v1/auth/guest`  | Public, rate-limited | `{name}` → creates a `guest` user (no email) and returns the same body as login; `201`, `429` with `Retry-After` over the limit |
 | POST   | `/api/v1/auth/refresh` | Public | Trade a refresh token for a new access + refresh token pair (rotation) |
 | POST   | `/api/v1/auth/logout`  | Public | Revoke the device's refresh tokens; 204 |
 
@@ -209,7 +213,6 @@ Designed in [GUEST_ACCESS.md](GUEST_ACCESS.md). Move each route into the tables 
 
 | Method | Path | Access | Phase |
 |--------|------|--------|-------|
-| POST | `/api/v1/auth/guest` | Public | C |
 | POST | `/api/v1/auth/link` | Guest | F |
 | POST | `/api/v1/rooms/{room_id}/members/guests` | Admin | D |
 | PATCH | `/api/v1/rooms/{room_id}/members/{user_id}` | Admin | D |
@@ -250,6 +253,20 @@ Both keys carry a **7-day TTL** as a safety-net backstop, not the primary consis
 - Connection/socket timeouts are set to 1s so even that probe request fails fast if Redis is still down.
 
 Balances are **not** cached in Redis — `GET /splits` reads the precomputed `RoomBalanceSummary` rows straight from Postgres.
+
+---
+
+## Rate Limiting
+
+Public endpoints that create rows are rate-limited in Redis. Today only `POST /auth/guest` is.
+
+- **Algorithm:** fixed windows that start at the first attempt. `app/cache/rate_limiter.py` `hit()` counts one attempt against every rule in one `MULTI` pipeline: `SET key 0 EX window NX`, `INCR`, `TTL` per rule. That works on every Redis version and `INCR` keeps the TTL. At a window boundary a client can get up to twice the limit in a short burst; the daily tier caps the total anyway.
+- **Rules for `/auth/guest`** (`app/dependencies/rate_limit.py`): 5 per 10 minutes and 20 per day per client IP, plus `GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR` (default 500) across everyone. Every attempt counts, including ones that fail validation.
+- **Keys:** `rl:{scope}:{window}:{bucket}`, e.g. `rl:guest_signup:10m:203.0.113.7`, `rl:guest_signup:1d:2409:4060:1a2b:3c4d::/64`, `rl:guest_signup:1h:global`.
+- **Over the limit:** `429 {"detail": ...}` with `Retry-After` = seconds until the longest exceeded window resets. Reaching the global cap logs a warning.
+- **Client IP** (`app/utils/client_ip.py`): `request.client.host` is Vercel's proxy, not the user. The IP is read from the header named by `TRUSTED_PROXY_IP_HEADER` (`x-real-ip` on Vercel, which overwrites any client-sent value), and only when that variable is set — otherwise anyone could pick a fresh bucket per request by sending the header. IPv6 is grouped by /64, since a subscriber owns the whole /64. IPv4-mapped IPv6 becomes IPv4.
+- **Carrier-grade NAT:** many real users can share one IPv4 address, so the per-IP limits are deliberately loose; the global cap is what stops abuse spread over many IPs.
+- **Fail-open:** like the cache, a Redis error logs a warning, trips the circuit breaker and allows the request. While the circuit is open the limiter is off.
 
 ---
 

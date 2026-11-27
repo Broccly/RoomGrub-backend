@@ -13,7 +13,7 @@ For a visual walkthrough of the expense → split → balance flow, open [domain
 Table names are case-sensitive in Postgres — mixed-case names must be double-quoted in SQL (`"Users"`, `"Rooms"`, `"UserRooms"`, `"Spendings"`, `"SpendingSplits"`, `"RoomBalanceSummary"`, `"Invite"`). `notifications`, `fcm_tokens` and `refresh_tokens` are lower-case.
 
 ### Users
-A registered person, created on first login (Google or Facebook — see [AUTH.md](AUTH.md)).
+A person using the app. A `registered` user is created on first login (Google or Facebook); a `guest` by `POST /auth/guest` with only a name — see [AUTH.md](AUTH.md).
 
 | Field      | Type      | Notes                                          |
 |------------|-----------|------------------------------------------------|
@@ -22,7 +22,7 @@ A registered person, created on first login (Google or Facebook — see [AUTH.md
 | email      | varchar   | Unique, nullable (guests and placeholders will have none). Login matches users by it |
 | name       | text      | Set from the provider at sign-up; editable by the user. A later login only fills it when empty |
 | profile    | text      | Avatar URL. Set from the provider at sign-up; editable by the user (`avatar` in `PATCH /users/me`). A later login only fills it when empty. Several users may share one |
-| type       | text      | `registered` / `guest` / `placeholder`. Only `registered` exists today — see [GUEST_ACCESS.md](GUEST_ACCESS.md) |
+| type       | text      | `registered` / `guest` / `placeholder`. A guest has no email and can do everything a registered user can; `placeholder` is not created yet — see [GUEST_ACCESS.md](GUEST_ACCESS.md) |
 | created_at | timestamp |                                                |
 
 ### Rooms

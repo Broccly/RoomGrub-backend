@@ -226,6 +226,7 @@ These rules **must** keep holding. Full detail in `docs/DOMAIN.md`.
 | Settle-all: re-verify client-sent balances server-side (0.01 tolerance) | `splits_services.settle_all` |
 | Invite accept is idempotent — already a member → success, no duplicate | `invites_services.accept_invite` |
 | Invite expires after 7 days | checked at validate and accept time in `invites_services` |
+| Guest sign-up is rate-limited per IP (5 / 10 min, 20 / day) and globally per hour; the limiter fails open, and the client IP comes from a header only when `TRUSTED_PROXY_IP_HEADER` names it | `guest_signup_rate_limit` (`app/dependencies/rate_limit.py`) |
 | Refresh tokens are stored only as SHA-256 hashes, in Postgres — never raw, never in Redis | `auth_model` / `auth_services` |
 | A refresh token is single-use; replaying a spent one outside the 30 s grace window revokes its whole family, and that revoke must commit even though the response is 401 | `auth_services.refresh` + `refresh_endpoint` |
 | Refresh and logout take the family advisory lock (`lock_refresh_token_family`) before reading the token, so a revocation cannot miss a token issued by a concurrent refresh | `auth_services.refresh` / `logout` |

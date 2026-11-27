@@ -4,6 +4,7 @@ from sqlalchemy import Connection
 from app.models.auth.auth_model import (
     delete_dead_refresh_tokens,
     get_refresh_token_for_update,
+    insert_guest_user,
     insert_refresh_token,
     lock_refresh_token_family,
     mark_refresh_token_used,
@@ -65,6 +66,14 @@ def login(conn: Connection, provider: str, token: str, redis_client: redis.Redis
     # Each login starts its own family, so every device has an independent session.
     refresh_token = _issue_refresh_token(conn, user["id"], uuid.uuid4(), now)
 
+    return {**_token_pair(user, refresh_token), "user": user}
+
+
+def guest_signup(conn: Connection, name: str) -> dict:
+    # No welcome event: a guest has no email address to send it to.
+    user = insert_guest_user(conn, name)
+    now = datetime.now(timezone.utc)
+    refresh_token = _issue_refresh_token(conn, user["id"], uuid.uuid4(), now)
     return {**_token_pair(user, refresh_token), "user": user}
 
 

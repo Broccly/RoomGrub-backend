@@ -59,7 +59,7 @@ Redis is needed. Request the `fake_redis` fixture to assert on published events 
 - `add_member(room_id, user, role="Member")` — adds a user to a room.
 - `make_expense(room_id, user_email, money=10.0, material="test item")` — inserts an expense, splits it evenly across the room's current members, and updates their balances.
 - `auth_headers(user)` — builds a Bearer token for a user dict (must include `id`, `email`). A plain function, imported from `conftest`, not a fixture.
-- `fake_redis` — the in-memory Redis the app is using for this test.
+- `fake_redis` — the in-memory Redis the app is using for this test. Advance `fake_redis.now` (seconds) to move past a rate-limit window; set `fake_redis.fail = True` to simulate an outage.
 
 Local to `tests/e2e/test_auth.py`:
 

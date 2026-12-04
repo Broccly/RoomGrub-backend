@@ -91,7 +91,7 @@ Remove the two growth blockers: you must sign in before you can use the app, and
 - ✅ **C — Guest sign-up** (unreleased). `POST /auth/guest` `{name}` → `guest` user and normal token pair; `type` on `get_current_user` and the login `user`; per-IP (5 / 10 min, 20 / day) and global hourly rate limit in Redis, fail-open
 - ⬜ **D — Friends added by name.** `POST /rooms/{room_id}/members/guests` creates a `placeholder` member an Admin can split with
 - ⬜ **E — Public room link.** Reusable, revocable `room_share_links`; public `GET /join/{token}` preview; `POST /join/{token}`, optionally claiming a placeholder
-- ⬜ **F — Guest signs in later.** `POST /auth/link` upgrades the guest in place, or merges it into an existing account
+- ✅ **F — Guest signs in later** (unreleased, built ahead of D and E). `POST /auth/link` upgrades the guest in place, or merges it into an existing account through `users_services.merge_user_into` (409 if both are in the same room); the guest's sessions end and a new one starts
 
 The boxes in Phases 9–10 list what this backend expects from the clients; their actual progress is not tracked here.
 

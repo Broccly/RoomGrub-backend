@@ -36,9 +36,11 @@ back on teardown (`conn` fixture in `tests/e2e/conftest.py`). No test writes
 persist — no manual cleanup needed, and tests can run in any order without
 interfering with each other.
 
-One exception: `test_replay_revokes_token_issued_by_concurrent_refresh` in
-`tests/e2e/test_auth.py` needs two real concurrent transactions, so it commits on
-its own connections and deletes its user afterwards.
+Two exceptions need two real concurrent transactions, so they commit on their own
+connections and delete their user afterwards:
+`test_replay_revokes_token_issued_by_concurrent_refresh` in `tests/e2e/test_auth.py`
+and `test_link_cannot_miss_a_token_issued_by_concurrent_refresh` in
+`tests/e2e/test_auth_link.py`.
 
 ## Redis
 

@@ -55,8 +55,10 @@ Design, rules and open decisions: [GUEST_ACCESS.md](GUEST_ACCESS.md). Build the 
 - [ ] `POST /join/{token}` with optional `claim_user_id` → idempotent join, placeholder claim through the merge service
 
 **F — Guest signs in later**
-- [ ] `users_services.merge_user_into` (lock order, same-room conflict → 409, repoint every FK, revoke source tokens, cache invalidation); also used by E
-- [ ] `POST /auth/link`: upgrade in place when the email is new, otherwise merge into the existing account
+- [x] `users_services.merge_user_into` (lock order, same-room conflict → 409, repoint every FK, source tokens deleted with it, cache invalidation); also used by E
+- [x] `POST /auth/link`: upgrade in place when the email is new, otherwise merge into the existing account
+- [ ] Phase D: add `Users.created_by` to the columns `merge_user_into` moves
+- [ ] Merge two memberships of the same room instead of refusing with 409 (sum splits and balances), if the 409 turns out to bite real users
 
 ### Features not built yet
 - [ ] `POST /api/v1/auth/logout-all` — sign out every device of a user (revoke all their refresh-token families).

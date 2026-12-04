@@ -22,7 +22,7 @@ A person using the app. A `registered` user is created on first login (Google or
 | email      | varchar   | Unique, nullable (guests and placeholders will have none). Login matches users by it |
 | name       | text      | Set from the provider at sign-up; editable by the user. A later login only fills it when empty |
 | profile    | text      | Avatar URL. Set from the provider at sign-up; editable by the user (`avatar` in `PATCH /users/me`). A later login only fills it when empty. Several users may share one |
-| type       | text      | `registered` / `guest` / `placeholder`. A guest has no email and can do everything a registered user can; `placeholder` is not created yet — see [GUEST_ACCESS.md](GUEST_ACCESS.md) |
+| type       | text      | `registered` / `guest` / `placeholder`. A guest has no email and can do everything a registered user can, and becomes `registered` by linking an account (`POST /auth/link`); `placeholder` is not created yet — see [GUEST_ACCESS.md](GUEST_ACCESS.md) |
 | created_at | timestamp |                                                |
 
 ### Rooms
@@ -185,6 +185,18 @@ A token is normally valid when `used_at` and `revoked_at` are null and `expires_
   - Replacing or removing (`DELETE /users/me/avatar`) an avatar deletes the old object, best-effort, after the response. Provider photos (Google / Facebook URLs) are never deleted; they aren't ours.
 - Login never overwrites an edited profile: the provider's name and photo only fill values that are empty. So a user who removes their avatar gets the provider photo back on their next login.
 - Edits show up everywhere the user appears (members, splits, room previews), since those read `Users` directly.
+
+### Linking a guest to an account
+- `POST /auth/link` (guests only) signs a guest in with Google/Facebook and keeps its data. If no user has the provider's email, the guest becomes a `registered` user in place (same id). Otherwise the guest is merged into that user. Full flow in [AUTH.md](AUTH.md).
+
+### Merging users
+`users_services.merge_user_into(conn, source_id, target_id, redis_client)` moves everything a user owns to another user and deletes the source, in the request's transaction. Phase F links use it today; Phase E placeholder claims will reuse it.
+1. Lock the source's refresh-token families, then both `Users` rows in ascending id order (source `FOR UPDATE`, since it is deleted; target `FOR NO KEY UPDATE`, which doesn't block the target's own refreshes).
+2. **If both users are members of any of the same rooms, refuse** (`MergeConflictError` → 409). v1 doesn't combine two memberships: `SpendingSplits` is unique on `(spending_id, user_id)` and there is one active `RoomBalanceSummary` row per member.
+3. Move to the target: `UserRooms` (role kept), `Spendings.user_id` (and `"user"` = the target's email), `SpendingSplits`, `RoomBalanceSummary` (active and closed rows), `Invite.invited_by`, `notifications.triggered_by` and `fcm_tokens`.
+4. Delete the source; its `refresh_tokens` go with it. The unused `SpendingParticipants` table is not moved (its rows cascade).
+5. Invalidate `auth:user` for both users and `access:{user}:{room}` for both, for every room moved.
+6. The source's R2 avatar, if any, is deleted best-effort after the response. The target keeps its own name and avatar.
 
 ### Adding an expense
 1. `money` must be greater than 0.

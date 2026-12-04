@@ -1,16 +1,23 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import Connection
+from sqlalchemy.exc import IntegrityError
 from app.models.auth.auth_model import (
     delete_dead_refresh_tokens,
     get_refresh_token_for_update,
     insert_guest_user,
     insert_refresh_token,
+    lock_refresh_token_families_for_user,
     lock_refresh_token_family,
     mark_refresh_token_used,
+    revoke_all_refresh_tokens_for_user,
     revoke_refresh_token_family,
+    set_spendings_payer_email,
+    upgrade_guest_to_registered,
     upsert_user,
 )
+from app.models.users.users_model import get_user_id_by_email, lock_user_for_update
+from app.services.users.users_services import merge_user_into
 from app.utils.auth_providers import verify_provider_token
 from app.utils.jwt_utils import access_token_expires_in, create_jwt, generate_refresh_token, hash_refresh_token
 from app.events.publisher import publish_event
@@ -75,6 +82,64 @@ def guest_signup(conn: Connection, name: str) -> dict:
     now = datetime.now(timezone.utc)
     refresh_token = _issue_refresh_token(conn, user["id"], uuid.uuid4(), now)
     return {**_token_pair(user, refresh_token), "user": user}
+
+
+def link_guest(
+    conn: Connection, guest_id: int, provider: str, token: str, redis_client: redis.Redis
+) -> tuple[dict, str | None]:
+    """Signs a guest in with Google/Facebook and keeps its data.
+
+    No account has the provider's email → the guest becomes that registered user in
+    place (same id, so rooms, splits and balances are untouched). An account already has
+    it → the guest is merged into that account. Either way the guest's sessions end and
+    a new one starts for the resulting user.
+
+    Returns the login body (plus "outcome": "upgraded" | "merged") and, after a merge,
+    the guest's R2 avatar key for the caller to delete once committed.
+    """
+    user_info = verify_provider_token(provider, token)
+    email = user_info["email"]
+
+    # Session locks before the row lock (see lock_refresh_token_families_for_user).
+    lock_refresh_token_families_for_user(conn, guest_id)
+    guest = lock_user_for_update(conn, guest_id)
+    if guest is None:
+        raise LookupError("User not found")
+    if guest["type"] != "guest":
+        raise PermissionError("Only a guest account can be linked")
+
+    now = datetime.now(timezone.utc)
+    user = None
+    existing_id = get_user_id_by_email(conn, email)
+    if existing_id is None:
+        try:
+            with conn.begin_nested():
+                user = upgrade_guest_to_registered(conn, guest_id, email, user_info["picture"])
+        except IntegrityError:
+            # A concurrent /auth/login created the account after our lookup.
+            existing_id = get_user_id_by_email(conn, email)
+            if existing_id is None:
+                raise
+
+    orphaned_avatar_key = None
+    if user is not None:
+        outcome = "upgraded"
+        # set_spendings_payer_email(conn, guest_id, email)
+        revoke_all_refresh_tokens_for_user(conn, guest_id, now)
+        invalidate_cached_user(redis_client, guest_id)
+        publish_event(redis_client, event_type="welcome", payload={"email": email, "name": user["name"]})
+    else:
+        outcome = "merged"
+        # Deleting the guest also deletes its refresh tokens, ending its session.
+        merged = merge_user_into(conn, guest_id, existing_id, redis_client)
+        orphaned_avatar_key = merged["orphaned_avatar_key"]
+        # Same as a returning login: the provider only fills an empty name or photo.
+        user = upsert_user(conn, email=email, name=user_info["name"], profile=user_info["picture"])
+        user.pop("inserted", None)
+        delete_dead_refresh_tokens(conn, user["id"], now)
+
+    refresh_token = _issue_refresh_token(conn, user["id"], uuid.uuid4(), now)
+    return {**_token_pair(user, refresh_token), "user": user, "outcome": outcome}, orphaned_avatar_key
 
 
 def refresh(conn: Connection, refresh_token: str) -> dict:

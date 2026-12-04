@@ -1,6 +1,6 @@
 # RoomGrub Backend — Guest Access & Growth (design spec)
 
-**Status: Phases A and B are built; C–F are planned.** It is the design for [PLAN.md](PLAN.md) Phase 12. The checklist is in [TODOS.md](TODOS.md). [DOMAIN.md](DOMAIN.md), [AUTH.md](AUTH.md) and [ARCHITECTURE.md](ARCHITECTURE.md) keep describing what is built today. When a phase below ships, move its rules into those docs and mark the phase done here.
+**Status: Phases A, B, C and F are built; D and E are planned.** It is the design for [PLAN.md](PLAN.md) Phase 12. The checklist is in [TODOS.md](TODOS.md). [DOMAIN.md](DOMAIN.md), [AUTH.md](AUTH.md) and [ARCHITECTURE.md](ARCHITECTURE.md) keep describing what is built today. When a phase below ships, move its rules into those docs and mark the phase done here.
 
 ---
 
@@ -167,23 +167,20 @@ At most one active link per room (partial unique index on `room_id WHERE revoked
 
 ---
 
-## Phase F: a guest signs in later (feature 6)
+## Phase F: a guest signs in later (feature 6) — done
 
-- `POST /api/v1/auth/link` `{ "provider", "token" }`, guest only (403 for `registered`):
-  1. Verify the provider token with the existing `verify_provider_token`.
-  2. **No account has this email** → upgrade in place: set `email` and `type = 'registered'` (`uid` is unchanged); fill `name`/`profile` only if empty; backfill `Spendings."user"` for the guest's expenses. The user id doesn't change, so every room, split and balance stays as it is. Publish `welcome`. The current refresh family stays valid. Invalidate `auth:user:{id}` and return a fresh token pair.
-  3. **An account with this email already exists** (the person signed up on another device) → merge the guest into that account. Revoke all of the guest's refresh tokens and return a new token pair for the existing account.
+Built ahead of D and E. No migration. The rules now live in AUTH.md (Account linking) and DOMAIN.md (Merging users).
+
+- `POST /api/v1/auth/link` `{ "provider", "token" }`, guests only (403 otherwise). Returns the login body plus `outcome`.
+  - **No account has the email → `upgraded`:** same id and `uid`; `email` set, `type = 'registered'`; the guest's name kept, the provider photo fills an empty avatar; `Spendings."user"` backfilled; `welcome` published.
+  - **An account has the email → `merged`:** `merge_user_into(guest → account)`; the account keeps its name and avatar.
+  - **Tokens, both outcomes:** every guest refresh token ends and a new family starts for the resulting user. (The draft kept the guest's family alive on upgrade; that would have left two live sessions on one device.)
+  - Session family locks are taken before the guest's row lock: a concurrent refresh would otherwise deadlock against it, or issue a token the revocation misses. A unique-email race with `/auth/login` falls back to a merge.
 - Guest data can't be recovered from a different device in v1: only the device holding the guest session can link it.
 
 ### Merge service, shared by Phase E claims and Phase F links
 
-`users_services.merge_user_into(conn, source_id, target_id, redis_client)`, in the request's transaction:
-
-1. Lock both `Users` rows in ascending id order (`FOR UPDATE`) to avoid deadlocks.
-2. If any room has both users as members → raise (409). In v1 we don't sum two memberships' splits and balances: `SpendingSplits` is unique on `(spending_id, user_id)`, and there is one active `RoomBalanceSummary` row per member.
-3. Repoint to the target: `UserRooms.user_id`, `Spendings.user_id` (and `"user"` = the target's email), `SpendingSplits.user_id`, `RoomBalanceSummary.user_id` (active and closed rows), `Invite.invited_by`, `fcm_tokens.user_id` and `Users.created_by`.
-4. Revoke the source's refresh tokens and delete the source `Users` row.
-5. Invalidate `auth:user:{source}`, `auth:user:{target}`, and `access:{source|target}:{room}` for every room touched.
+`users_services.merge_user_into(conn, source_id, target_id, redis_client)` — built. Same-room memberships → `MergeConflictError` (409). Besides the tables in the first draft it also moves `notifications.triggered_by`, which is `ON DELETE SET NULL` and would otherwise lose who triggered each notification. **Phase D must add `Users.created_by` to the list of columns it moves.** Phase E's claim must lock and check the placeholder (`type = 'placeholder'`, in this room) before calling it.
 
 ---
 

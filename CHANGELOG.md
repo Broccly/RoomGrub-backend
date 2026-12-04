@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Guest sign-up (guest access Phase C): `POST /auth/guest` `{name}` creates a `guest` user with no email and returns the same body as `/auth/login` (`201`); no `welcome` event. Guests refresh, log out and use the API like registered users
 - Rate limiting for `POST /auth/guest`: 5 attempts per 10 minutes and 20 per day per client IP, plus a global hourly cap; `429` with `Retry-After` when exceeded. Redis-backed and fail-open. New settings `TRUSTED_PROXY_IP_HEADER` (set to `x-real-ip` on Vercel) and `GUEST_SIGNUP_GLOBAL_LIMIT_PER_HOUR` (default 500)
 - The `user` in the `/auth/login` response includes `type`, and so does the user dict `get_current_user` returns and caches
+- Account linking (guest access Phase F): `POST /auth/link` `{provider, token}` lets a guest sign in with Google/Facebook and keep its data. A new email upgrades the guest in place to a `registered` user with the same id (`outcome: "upgraded"`, publishes `welcome`); an email that already has an account merges the guest into it (`outcome: "merged"`): rooms, expenses, splits, balances, invites, notifications and FCM tokens move over and the guest is deleted. `403` for non-guests, `409` when both are members of the same room. The guest's sessions end and the response carries a new token pair
 
 ### Changed
 

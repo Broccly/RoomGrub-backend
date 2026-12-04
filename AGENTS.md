@@ -231,6 +231,9 @@ These rules **must** keep holding. Full detail in `docs/DOMAIN.md`.
 | A refresh token is single-use; replaying a spent one outside the 30 s grace window revokes its whole family, and that revoke must commit even though the response is 401 | `auth_services.refresh` + `refresh_endpoint` |
 | Refresh and logout take the family advisory lock (`lock_refresh_token_family`) before reading the token, so a revocation cannot miss a token issued by a concurrent refresh | `auth_services.refresh` / `logout` |
 | Refresh tokens never authenticate API calls — only the access JWT does | `get_current_user` |
+| Only a guest can link an account; linking ends every guest session and starts a new one | `auth_services.link_guest` |
+| Linking takes the guest's refresh-token family locks before its `Users` row lock (the other order deadlocks with a concurrent refresh) | `auth_services.link_guest` / `users_services.merge_user_into` |
+| A merge refuses (409) when both users are in the same room, and moves every FK to `Users` before deleting the source | `users_services.merge_user_into` |
 
 ---
 

@@ -168,7 +168,52 @@ afterwards through `/users/me/avatar`, which needs the access token.
 
 The device's refresh token is the guest's only credential: losing it (uninstall,
 cleared data, 90 days idle) loses the account. Rate limiting is described in
-the Rate Limiting section of [ARCHITECTURE.md](ARCHITECTURE.md).
+the Rate Limiting section of [ARCHITECTURE.md](ARCHITECTURE.md). A guest keeps
+its data for good by linking a Google/Facebook account (below).
+
+### Account linking (guest signs in later)
+
+```
+POST /api/v1/auth/link
+Authorization: Bearer <guest access token>
+
+{ "provider": "google", "token": "<provider token>" }
+
+200: same body as login, plus "outcome": "upgraded" | "merged"
+```
+
+| Failure | Status |
+|---------|--------|
+| Caller is not a `guest` (registered, or already linked) | 403 |
+| The guest and the existing account are members of the same room | 409; `detail` names the room(s) |
+| Unknown provider / invalid provider token | 400 / 401, as for login |
+| The guest was merged away by a concurrent link | 401 |
+
+- **No account has the provider's email → `upgraded`.** The guest row becomes
+  the registered user in place: `email` set, `type = 'registered'`, same `id`
+  and `uid`, so every room, split and balance is untouched. The guest's name is
+  kept; the provider photo only fills an empty avatar. `Spendings."user"` is
+  backfilled for the guest's expenses. A `welcome` event is published.
+- **An account already has that email → `merged`.** The guest is merged into
+  that account (`users_services.merge_user_into`, rules in
+  [DOMAIN.md](DOMAIN.md) → Merging users) and the guest row is deleted. The
+  account keeps its own name and avatar (the provider fills only empty ones, as
+  on login), and its other devices' sessions are unaffected.
+- **Sessions:** either way, every refresh token the guest held is ended
+  (revoked, or deleted with the guest row) and a new family is started for the
+  resulting user, so the device swaps both tokens for the returned pair. After
+  a merge the guest's old access token gets `401 User not found`.
+- **Concurrency:** `link_guest` takes the family lock on each of the guest's
+  sessions (`lock_refresh_token_families_for_user`) **before** locking the
+  guest's `Users` row. A refresh holds its family lock while its token insert
+  waits on that row (the foreign key's `KEY SHARE` lock), so the other order
+  deadlocks; and without the family lock the revocation could miss a token a
+  concurrent refresh issues. `test_link_cannot_miss_a_token_issued_by_concurrent_refresh`
+  covers both. If a concurrent `/auth/login` creates the account between the
+  email lookup and the upgrade, the upgrade's unique violation is caught in a
+  savepoint and the link falls back to a merge.
+- Only the device holding the guest session can link it; a lost guest session
+  can't be recovered.
 
 ### Refresh
 
@@ -299,7 +344,7 @@ Auth is declared per route, not globally in `main.py`.
 | Guard | Routes |
 |-------|--------|
 | None (public) | `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /invites/{token}`, `GET /health` |
-| `get_current_user` | `GET` / `POST /rooms`, `POST /invites/{token}/accept`, `POST /invites/{token}/reject`, `POST` / `DELETE /notifications/fcm-token` |
+| `get_current_user` | `POST /auth/link` (guests only; the service returns 403 for anyone else), `GET` / `POST /rooms`, `POST /invites/{token}/accept`, `POST /invites/{token}/reject`, `POST` / `DELETE /notifications/fcm-token` |
 | `require_room_member` | Room summary and dashboard, list/add/get expenses, list/get members, `GET /splits` |
 | `require_room_admin` | Delete room, edit/delete expense, add expense for member, change role, remove member, create invite, settle-all |
 | `require_room_non_admin` | `DELETE /rooms/{room_id}/members/me` (exit room) |
@@ -335,8 +380,9 @@ Postgres.
 
 - **Layering.** SQL in `app/models/auth/auth_model.py`, row validators in
   `app/models/auth/schemas.py`, logic in `app/services/auth/auth_services.py`
-  (`login`, `guest_signup`, `refresh`, `logout`). The service raises the plain
-  `InvalidRefreshTokenError`; the router turns it into the 401.
+  (`login`, `guest_signup`, `link_guest`, `refresh`, `logout`). The service raises
+  plain exceptions (`InvalidRefreshTokenError`, and for linking `PermissionError`,
+  `MergeConflictError`, `LookupError`); the router turns them into 401 / 403 / 409.
 - **The reuse revocation must survive the 401.** `db_conn()` rolls the
   transaction back when the request errors, so "revoke the family, then raise
   `HTTPException`" would undo the revocation. `refresh_endpoint` therefore
@@ -389,15 +435,7 @@ Postgres.
 6. If `/auth/refresh` returns 401, the session is over: clear both tokens and show the sign-in screen. This is the only path back to provider sign-in.
 7. After login, register the device for push with `POST /api/v1/notifications/fcm-token`.
 8. On logout, unregister the FCM token (refresh first if needed), call `/auth/logout` with the refresh token, then clear local storage.
-
----
-
-## Planned: account linking
-
-Not built yet. The design is in [GUEST_ACCESS.md](GUEST_ACCESS.md). Guest sign-up is built — see Endpoints above.
-
-- `POST /api/v1/auth/link` `{provider, token}` (guest only): upgrades the guest in place when the provider email is new, otherwise merges the guest into the existing account and returns that account's tokens.
-- `placeholder` users (friends added by name) never get tokens.
+9. **Guests:** when a device holding a guest session signs in with Google/Facebook, call `POST /auth/link`, never `/auth/login`, which would sign in to a separate account and leave the guest's data behind. Replace both stored tokens with the returned pair. On `409`, explain that the account is already in that room and the guest can't be linked to it.
 
 ---
 

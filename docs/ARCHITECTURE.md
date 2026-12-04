@@ -133,6 +133,7 @@ All routes are prefixed with `/api/v1`. No trailing slashes. "Member" / "Admin" 
 |--------|-----------------------|--------|----------------------------------------------------|
 | POST   | `/api/v1/auth/login`  | Public | Exchange a Google/Facebook token for a RoomGrub access token and refresh token; upserts the user (provider name/photo only fill empty values) |
 | POST   | `/api/v1/auth/guest`  | Public, rate-limited | `{name}` → creates a `guest` user (no email) and returns the same body as login; `201`, `429` with `Retry-After` over the limit |
+| POST   | `/api/v1/auth/link`   | Guest | `{provider, token}` → upgrades the guest in place (new email) or merges it into the existing account; same body as login plus `outcome`; 403 for non-guests, 409 if both are in the same room |
 | POST   | `/api/v1/auth/refresh` | Public | Trade a refresh token for a new access + refresh token pair (rotation) |
 | POST   | `/api/v1/auth/logout`  | Public | Revoke the device's refresh tokens; 204 |
 
@@ -213,7 +214,6 @@ Designed in [GUEST_ACCESS.md](GUEST_ACCESS.md). Move each route into the tables 
 
 | Method | Path | Access | Phase |
 |--------|------|--------|-------|
-| POST | `/api/v1/auth/link` | Guest | F |
 | POST | `/api/v1/rooms/{room_id}/members/guests` | Admin | D |
 | PATCH | `/api/v1/rooms/{room_id}/members/{user_id}` | Admin | D |
 | GET / POST / DELETE | `/api/v1/rooms/{room_id}/share-link` | Member / Admin / Admin | E |
@@ -282,7 +282,7 @@ It appends `{"type": <event_type>, "payload": <json string>}` to the Redis strea
 
 | Event type | Published when | Payload |
 |------------|----------------|---------|
-| `welcome` | A user logs in for the first time (`auth_services.login`, when `upsert_user` reports `inserted`) | `email`, `name` |
+| `welcome` | A user logs in for the first time (`auth_services.login`, when `upsert_user` reports `inserted`), or a guest links an email no account has (`auth_services.link_guest`, outcome `upgraded`) | `email`, `name` |
 | `expense_split` | An admin settles a room (`splits_services.settle_all`) | `expense_title`, `total_pending`, `members[] {name, email, pending_amount}`, `settlements[] {from_name, to_name, amount}` — captured just before the balances are zeroed |
 
 Events are published inside the request, before the DB transaction commits, and do not go through the cache circuit breaker.

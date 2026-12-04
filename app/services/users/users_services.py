@@ -2,8 +2,10 @@ import re
 import uuid
 import redis
 from sqlalchemy import Connection
+from app.models.auth.auth_model import lock_refresh_token_families_for_user
+from app.models.users import users_model
 from app.models.users.users_model import get_user, set_user_profile, update_user_name
-from app.cache.auth_cache import invalidate_cached_user
+from app.cache.auth_cache import invalidate_cached_room_access, invalidate_cached_user
 from app.utils import r2_storage
 
 MAX_AVATAR_BYTES = 2 * 1024 * 1024
@@ -11,6 +13,17 @@ AVATAR_UPLOAD_EXPIRES_IN = 300
 AVATAR_EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 
 _UPLOAD_KEY = re.compile(r"^tmp/avatars/(\d+)/([0-9a-f]{32})\.(jpg|png|webp)$")
+
+
+class MergeConflictError(Exception):
+    """Both users are members of the same room(s); v1 cannot combine two memberships."""
+
+    def __init__(self, room_ids: list[int]):
+        self.room_ids = room_ids
+        super().__init__(
+            "Both accounts are members of the same room, so they can't be merged: "
+            f"room {', '.join(str(r) for r in room_ids)}"
+        )
 
 
 def get_me(conn: Connection, user_id: int) -> dict:
@@ -79,3 +92,52 @@ def remove_avatar(conn: Connection, user_id: int, redis_client: redis.Redis) -> 
     user = set_user_profile(conn, user_id, None)
     invalidate_cached_user(redis_client, user_id)
     return user, r2_storage.key_from_public_url(current["profile"])
+
+
+def merge_user_into(conn: Connection, source_id: int, target_id: int, redis_client: redis.Redis) -> dict:
+    """Moves everything the source user owns to the target and deletes the source.
+
+    Runs in the caller's transaction. Rooms, expenses, splits, balances, invites,
+    notifications and FCM tokens follow; the target keeps its own name and avatar.
+    Returns {"user": target, "room_ids": rooms touched, "orphaned_avatar_key": the
+    source's R2 avatar, if any, for the caller to delete once committed}.
+    """
+    if source_id == target_id:
+        raise ValueError("Cannot merge a user into itself")
+
+    # Session locks before row locks (see lock_refresh_token_families_for_user).
+    lock_refresh_token_families_for_user(conn, source_id)
+    # Row locks in ascending id order, so two merges never deadlock each other.
+    locked = {}
+    for user_id in sorted((source_id, target_id)):
+        lock = users_model.lock_user_for_update if user_id == source_id else users_model.lock_user_for_no_key_update
+        locked[user_id] = lock(conn, user_id)
+    source, target = locked[source_id], locked[target_id]
+    if source is None or target is None:
+        raise LookupError("User not found")
+
+    shared = users_model.get_shared_room_ids(conn, source_id, target_id)
+    if shared:
+        raise MergeConflictError(shared)
+
+    room_ids = users_model.get_room_ids_for_user(conn, source_id)
+    users_model.reassign_user_rooms(conn, source_id, target_id)
+    users_model.reassign_spendings(conn, source_id, target_id, target["email"])
+    users_model.reassign_spending_splits(conn, source_id, target_id)
+    users_model.reassign_room_balance_summary(conn, source_id, target_id)
+    users_model.reassign_invites(conn, source_id, target_id)
+    users_model.reassign_notifications(conn, source_id, target_id)
+    users_model.reassign_fcm_tokens(conn, source_id, target_id)
+    users_model.delete_user(conn, source_id)
+
+    invalidate_cached_user(redis_client, source_id)
+    invalidate_cached_user(redis_client, target_id)
+    for room_id in room_ids:
+        invalidate_cached_room_access(redis_client, source_id, room_id)
+        invalidate_cached_room_access(redis_client, target_id, room_id)
+
+    return {
+        "user": target,
+        "room_ids": room_ids,
+        "orphaned_avatar_key": r2_storage.key_from_public_url(source["profile"]),
+    }

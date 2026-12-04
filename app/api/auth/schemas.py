@@ -1,3 +1,4 @@
+from typing import Literal
 from pydantic import BaseModel, ConfigDict
 from app.api.users.schemas import UserName
 
@@ -13,6 +14,11 @@ class GuestSignupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: UserName
+
+
+class LinkRequest(BaseModel):
+    provider: str
+    token: str
 
 
 class RefreshRequest(BaseModel):
@@ -41,6 +47,12 @@ class TokenResponse(BaseModel):
 
 class LoginResponse(TokenResponse):
     user: UserResponse
+
+
+class LinkResponse(LoginResponse):
+    # upgraded: the guest became the registered user in place (same id).
+    # merged: an account with that email existed; the guest was merged into it.
+    outcome: Literal["upgraded", "merged"]
 
 
 class ErrorResponse(BaseModel):

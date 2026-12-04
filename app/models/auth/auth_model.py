@@ -34,6 +34,30 @@ def insert_guest_user(conn: Connection, name: str) -> dict:
     return GuestUserRow(**row._mapping).model_dump()
 
 
+def upgrade_guest_to_registered(conn: Connection, user_id: int, email: str, profile: str | None) -> dict | None:
+    # The guest keeps its id, uid and name; the provider photo only fills an empty avatar.
+    # Raises IntegrityError if another account already holds the email.
+    row = conn.execute(
+        text("""
+            UPDATE "Users"
+            SET email = :email,
+                type = 'registered',
+                profile = COALESCE(NULLIF(profile, ''), :profile)
+            WHERE id = :user_id AND type = 'guest'
+            RETURNING id, uid, email, name, profile, type
+        """),
+        {"user_id": user_id, "email": email, "profile": profile},
+    ).fetchone()
+    return GuestUserRow(**row._mapping).model_dump() if row else None
+
+
+def set_spendings_payer_email(conn: Connection, user_id: int, email: str) -> None:
+    conn.execute(
+        text('UPDATE "Spendings" SET "user" = :email WHERE user_id = :user_id'),
+        {"user_id": user_id, "email": email},
+    )
+
+
 def insert_refresh_token(
     conn: Connection, user_id: int, token_hash: str, family_id: UUID, expires_at: datetime
 ) -> None:
@@ -57,6 +81,22 @@ def lock_refresh_token_family(conn: Connection, token_hash: str) -> None:
             WHERE token_hash = :token_hash
         """),
         {"token_hash": token_hash},
+    )
+
+
+def lock_refresh_token_families_for_user(conn: Connection, user_id: int) -> None:
+    # The same family lock refresh and logout take, for every session of a user, in a
+    # fixed order. Take it before locking the user's "Users" row: a concurrent refresh
+    # holds its family lock while its token insert waits on that row.
+    conn.execute(
+        text("""
+            SELECT pg_advisory_xact_lock(hashtextextended(CAST(family_id AS text), 0))
+            FROM (
+                SELECT DISTINCT family_id FROM refresh_tokens WHERE user_id = :user_id
+                ORDER BY family_id
+            ) f
+        """),
+        {"user_id": user_id},
     )
 
 
@@ -90,6 +130,17 @@ def revoke_refresh_token_family(conn: Connection, family_id: UUID, revoked_at: d
             WHERE family_id = :family_id AND revoked_at IS NULL
         """),
         {"family_id": family_id, "revoked_at": revoked_at},
+    )
+
+
+def revoke_all_refresh_tokens_for_user(conn: Connection, user_id: int, revoked_at: datetime) -> None:
+    conn.execute(
+        text("""
+            UPDATE refresh_tokens
+            SET revoked_at = :revoked_at
+            WHERE user_id = :user_id AND revoked_at IS NULL
+        """),
+        {"user_id": user_id, "revoked_at": revoked_at},
     )
 
 
